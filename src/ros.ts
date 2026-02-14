@@ -17,6 +17,7 @@ export * from "./Robot"
 export * from "./RobotScene"
 export * from "./urdf"
 export * from "./util"
+export * from "./ViewCubeGizmo"
 export * from "./Visual"
 export * from "./openscadCustomizer"
 export * from "./openscad";
