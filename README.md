@@ -175,6 +175,91 @@ Features:
 - STL download export
 - Responsive design for mobile/desktop
 
+## Local Development
+
+Use Node.js 24 LTS (minimum 22.12). Babylon core, GUI, loaders, and materials
+are aligned on 9.40.0. WebXR is still supported by Babylon 9; this project has
+no separate XR subsystem to remove.
+
+The COLLADA loader is installed from npm as
+`@ranchhandrobotics/babylon-collada-loader@^0.1.1`; no sibling checkout is
+required. Release builds reject local runtime dependency references.
+
+### Build and test
+
+```bash
+npm ci
+npm run typecheck
+npm test -- --runInBand
+npm audit
+npm run build
+```
+
+Unit tests run offline against TypeScript sources, with fresh Babylon
+`NullEngine` scenes and real STL, GLB, and COLLADA loader tests. Only tests
+needing browser APIs use jsdom. Unit tests do not build native OpenSCAD.
+
+`npm run build` cleans generated output, bundles the library, browser demo, and
+workers, and emits public TypeScript declarations. Cleaning prevents obsolete
+Babylon chunks from being shipped after dependency removal; hand-authored web
+pages and OpenSCAD runtime inputs are preserved. To enable OpenSCAD conversion, provision its runtime
+separately with `npm run download-openscad` or
+`npm run build-openscad-from-source`. Then run `npm run test:integration` to
+build and test the actual Node worker, including nested include resolution.
+Integration tests fail rather than silently pass when the runtime is missing.
+
+TypeScript 6 and ts-loader 9 are the latest releases compatible with the
+current ts-jest toolchain; ts-loader 10 requires TypeScript 7, which ts-jest
+does not yet support. Node types follow the Node 24 LTS test environment.
+Unused viewer, serializers, prebuilt OpenSCAD, and type dependencies have been
+removed. Jest's transitive `glob` and `minimatch` are overridden to maintained,
+patched releases rather than their deprecated versions. The `xml-loader`
+override prevents the COLLADA loader from installing vulnerable xml2js 0.4.
+Revisit these overrides when their upstream dependency ranges are updated.
+
+## Staged Publishing to npmjs
+
+The **Stage package for npmjs** workflow (`.github/workflows/publish.yaml`)
+builds and tests a production package, including the native OpenSCAD worker,
+then uploads its tarball as the `npm-package` artifact. A separate job stages
+that exact tarball with OIDC; it does not rebuild or run package lifecycle
+scripts with publishing credentials.
+
+Configure the package's [npm trusted publisher](https://docs.npmjs.com/trusted-publishers):
+
+- Organization: `Ranch-Hand-Robotics`
+- Repository: `babylon_ros`
+- Workflow filename: `publish.yaml`
+- Environment: `npm-publish` (create the matching GitHub environment)
+- Allow `npm stage publish`; disable direct `npm publish` permission.
+
+No `NPM_TOKEN` secret is required. The workflow uses Node.js 24 and npm 12.2.1;
+[staged publishing](https://docs.npmjs.com/staged-publishing) requires at least
+npm 11.15.0 and Node.js 22.14.0.
+
+Increment `package.json` and the lockfile to an unused version before running
+the workflow manually from `main`, or publishing a GitHub release tagged
+`v<package.json version>`. The release tag is checked before building.
+Manual runs select `latest` or `next`; GitHub prereleases automatically use
+`next`, and other releases use `latest`. The selected tag takes effect only
+after approval and cannot be changed while the version is staged.
+
+A maintainer must review and approve the staged version on npmjs.com's
+**Staged Packages** page or with a signed-in npm CLI account:
+
+```sh
+npm stage list @ranchhandrobotics/babylon_ros
+npm stage view <stage-id>
+npm stage download <stage-id>
+npm stage approve <stage-id>
+```
+
+Approval requires 2FA and makes the package public. The workflow never approves
+a stage automatically. To discard an incorrect stage, use
+`npm stage reject <stage-id>`; staged and published versions share the same
+version namespace. Approve a new COLLADA loader release before updating this
+project's dependency and lockfile to require it.
+
 ## License Notes for OpenSCAD Distribution
 
 `babylon_ros` is MIT-licensed, but OpenSCAD functionality uses runtime artifacts from `openscad-wasm` (GPL-2.0-or-later).

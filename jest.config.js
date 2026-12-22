@@ -1,5 +1,13 @@
 /** @type {import('ts-jest').JestConfigWithTsJest} */
 module.exports = {
-  preset: 'ts-jest',
-  testEnvironment: 'jsdom'
+  testEnvironment: 'node',
+  setupFiles: ['<rootDir>/test/setup-platform.ts'],
+  testMatch: ['<rootDir>/test/**/*.spec.ts'],
+  testPathIgnorePatterns: ['/node_modules/', '/test/openscad.worker.spec.ts'],
+  transform: {
+    '^.+\\.tsx?$': ['ts-jest', { tsconfig: 'tsconfig.test.json' }],
+  },
+  clearMocks: true,
+  restoreMocks: true,
+  collectCoverageFrom: ['src/**/*.ts', '!src/workers/**'],
 };

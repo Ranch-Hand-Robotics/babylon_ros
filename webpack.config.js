@@ -64,6 +64,7 @@ const webConfig = {
             exclude: /node_modules/,
             use: [{
                 loader: 'ts-loader',
+                options: { transpileOnly: true },
             }]
     
         }]
@@ -86,12 +87,13 @@ const appConfig = {
             commonjs: 'babylonjs',
             commonjs2: 'babylonjs',
             amd: 'babylonjs',
-            root: '_'
+            root: 'BABYLON'
         },
     }
 }
 
 const nodeWorkerConfig = {
+  name: 'node-worker',
   target: 'node',
   mode: 'none',
   entry: './src/workers/openscadWorker.ts',
@@ -117,7 +119,8 @@ const nodeWorkerConfig = {
         exclude: /node_modules/,
         use: [
           {
-            loader: 'ts-loader'
+            loader: 'ts-loader',
+            options: { transpileOnly: true },
           }
         ]
       }
@@ -152,7 +155,8 @@ const browserWorkerConfig = {
         exclude: /node_modules/,
         use: [
           {
-            loader: 'ts-loader'
+            loader: 'ts-loader',
+            options: { transpileOnly: true },
           }
         ]
       }
@@ -165,6 +169,7 @@ const browserWorkerConfig = {
 };
 
 const nodeOpenSCADUtilsConfig = {
+  name: 'node-openscad',
   target: 'node',
   mode: 'none',
   entry: './src/openscad.ts',
@@ -187,7 +192,8 @@ const nodeOpenSCADUtilsConfig = {
         exclude: /node_modules/,
         use: [
           {
-            loader: 'ts-loader'
+            loader: 'ts-loader',
+            options: { transpileOnly: true },
           }
         ]
       }

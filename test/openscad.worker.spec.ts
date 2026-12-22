@@ -1,19 +1,16 @@
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
-import {
+const {
   convertOpenSCADWithNodeWorker,
   isOpenSCADNodeWorkerAvailable,
-} from '../src/openscad';
+} = require('../dist/openscad.js') as typeof import('../src/openscad');
 
 describe('OpenSCAD Node worker include resolution', () => {
   test(
     'resolves nested relative includes from subdirectories',
     async () => {
-      if (!isOpenSCADNodeWorkerAvailable()) {
-        // Build output not present in some lightweight test contexts.
-        return;
-      }
+      expect(isOpenSCADNodeWorkerAvailable()).toBe(true);
 
       const tempRoot = await fs.mkdtemp(
         path.join(os.tmpdir(), 'openscad-worker-subdir-'),
@@ -56,11 +53,7 @@ describe('OpenSCAD Node worker include resolution', () => {
 
         expect(outputPath).toBeTruthy();
 
-        if (!outputPath) {
-          return;
-        }
-
-        const stat = await fs.stat(outputPath);
+        const stat = await fs.stat(outputPath!);
         expect(stat.size).toBeGreaterThan(0);
       } finally {
         await fs.rm(tempRoot, { recursive: true, force: true });

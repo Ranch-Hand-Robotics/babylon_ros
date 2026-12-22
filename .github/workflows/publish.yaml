@@ -1,24 +1,81 @@
-name: Publish package to GitHub Packages
+name: Stage package for npmjs
+
 on:
   workflow_dispatch:
+    inputs:
+      dist_tag:
+        description: npm dist-tag applied after approval
+        type: choice
+        options: [latest, next]
+        default: latest
+  release:
+    types: [published]
+
+concurrency:
+  group: npm-stage
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
-    environment: npm-publish
     permissions:
-      id-token: write  # Required for OIDC
       contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
         with:
           node-version: '24.x'
           registry-url: 'https://registry.npmjs.org'
-      # Ensure npm 11.5.1 or later is installed
-      - name: Update npm
-        run: npm install -g npm@latest
+          package-manager-cache: false
+      - name: Install npm with staged publishing support
+        run: npm install --global npm@12.2.1
+      - name: Verify release version
+        if: github.event_name == 'release'
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: node -e "const version = require('./package.json').version; if (process.env.RELEASE_TAG !== 'v' + version) throw new Error('Release tag must be v' + version);"
+      - name: Reject local runtime dependencies
+        run: node scripts/check-publish-dependencies.js
       - run: npm ci
-      - name: Build openscad-wasm from source
-        run: npm run build-openscad-from-source
-      - run: npm run build --if-present
-      - run: npm publish
+      - run: npm test -- --runInBand
+      - name: Build production package and OpenSCAD runtime
+        run: npm run prepublishOnly
+      - name: Test built OpenSCAD worker
+        run: npm exec -- jest --config jest.integration.config.js --runInBand
+      - name: Pack tested package
+        run: |
+          mkdir staging
+          npm pack --ignore-scripts --pack-destination staging
+          mv staging/*.tgz staging/package.tgz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-package
+          path: staging/package.tgz
+          if-no-files-found: error
+          retention-days: 14
+
+  stage:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: npm-publish
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.x'
+          registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false
+      - name: Install npm with staged publishing support
+        run: npm install --global npm@12.2.1
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-package
+          path: staging
+      - name: Stage package for maintainer approval
+        env:
+          NPM_DIST_TAG: ${{ inputs.dist_tag || (github.event.release.prerelease && 'next' || 'latest') }}
+        run: npm stage publish staging/package.tgz --access public --registry https://registry.npmjs.org/ --tag "$NPM_DIST_TAG" --ignore-scripts

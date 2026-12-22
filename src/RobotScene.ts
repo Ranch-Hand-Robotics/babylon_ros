@@ -15,7 +15,7 @@ import { JointPositionGizmo } from './JointPositionGizmo';
 import { Mesh } from './GeometryMesh';
 
 import * as GUI from 'babylonjs-gui';
-import * as ColladaFileLoader from '@polyhobbyist/babylon-collada-loader';
+import * as ColladaFileLoader from '@ranchhandrobotics/babylon-collada-loader';
 
 export class RobotScene {
   public engine : BABYLON.Engine | undefined = undefined;
@@ -1489,27 +1489,16 @@ export class RobotScene {
       const targetWidth = width || canvas?.width || 1024;
       const targetHeight = height || canvas?.height || 1024;
 
-      // Use Babylon.JS's render target screenshot API
-      return new Promise<string>((resolve, reject) => {
-        this.scene!.executeWhenReady(() => {
-          try {
-            BABYLON.Tools.CreateScreenshotUsingRenderTarget(
-              this.engine!,
-              this.camera!,
-              { width: targetWidth, height: targetHeight },
-              (data: string) => {
-                // Return just the base64 data part (without the data:image/png;base64, prefix)
-                resolve(data.split(',')[1]);
-              },
-              'image/png',
-              1, // samples
-              false // antialiasing
-            );
-          } catch (error) {
-            reject(error);
-          }
-        });
-      });
+      await this.scene.whenReadyAsync();
+      const data = await BABYLON.CreateScreenshotUsingRenderTargetAsync(
+        this.engine,
+        this.camera,
+        { width: targetWidth, height: targetHeight },
+        'image/png',
+        1,
+        false
+      );
+      return data.split(',')[1];
 
     } finally {
       // Restore layer visibility states
@@ -1846,14 +1835,11 @@ export class RobotScene {
   }
 
   public async createScene(canvas: HTMLCanvasElement) {
-    let e: any = new BABYLON.Engine(canvas, true); // Generate the BABYLON 3D engine
+    const e = new BABYLON.Engine(canvas, true);
     this.engine = e;
 
     this.scene = new BABYLON.Scene(e);
-    if (BABYLON.SceneLoader) {
-      //Add this loader into the register plugin
-      BABYLON.SceneLoader.RegisterPlugin(new ColladaFileLoader.DAEFileLoader());
-    }
+    BABYLON.RegisterSceneLoaderPlugin(new ColladaFileLoader.DAEFileLoader());
 
     // Enhanced scene setup with improved visual effects
     this.scene.useRightHandedSystem = true;

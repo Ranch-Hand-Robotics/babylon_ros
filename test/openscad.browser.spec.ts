@@ -1,3 +1,5 @@
+/** @jest-environment jsdom */
+
 import { convertOpenSCAD } from '../src/openscad';
 
 describe('browser conversion lifecycle (actual TypeScript API)', () => {

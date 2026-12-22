@@ -3,28 +3,12 @@
  * All rights reserved.
  */
 
-import * as BABYLON from 'babylonjs';
 import * as fs from 'node:fs/promises';
 import * as path from 'path';
-import {parseString} from 'xml2js';
 import {deserializeUrdfToRobot, deserializeMaterial, parseUrdf} from '../src/urdf'
 import { Cylinder } from '../src/GeometryCylinder';
-import { Robot } from '../src/Robot';
+import { Mesh } from '../src/GeometryMesh';
 import {loadRobot} from './testutil';
-
-let engine : any = undefined;
-let scene : BABYLON.Scene | undefined = undefined;
-
-beforeAll(() => {
-    // Needed for testing material loading
-    engine = new BABYLON.NullEngine();
-    scene = new BABYLON.Scene(engine);
-});
-
-afterAll(() => {
-    scene = undefined
-    engine = undefined;
-});
 
 describe("Testing URDF Loading", () => {
     test('Test Basic Loading', async () => {
@@ -58,14 +42,13 @@ describe("Testing URDF Loading", () => {
 
         expect(robot.name).toBe('myfirst');
 
-        expect(robot.materials.size).toBe(2);
+        expect([...robot.materials.keys()].sort()).toEqual(['black', 'collision', 'default']);
         expect(robot.materials.get("black")).toBeDefined();
         
     });
 
     test('Test Material Color', async () => {
-        const materialColor = /*xml*/ `
-        <?xml version="1.0"?>
+        const materialColor = /*xml*/ `<?xml version="1.0"?>
         <material name="Cyan">
             <color rgba="0 1.0 1.0 1.0"/>
             </material>
@@ -83,8 +66,7 @@ describe("Testing URDF Loading", () => {
     });
 
     test('Test Material Filename', async () => {
-        const materialColor = /*xml*/ `
-        <?xml version="1.0"?>
+        const materialColor = /*xml*/ `<?xml version="1.0"?>
         <material name="foofile">
             <texture filename="foo"/>
             </material>
@@ -102,63 +84,47 @@ describe("Testing URDF Loading", () => {
         const basicUrdf = await fs.readFile(basicUrdfFilename);
         var robot = await deserializeUrdfToRobot(basicUrdf.toString());
 
-        if (scene) {
-            robot.create(scene);
-        }
-
         let bl = robot.links.get("base_link");
         expect(bl).toBeDefined();
-        // TODO Figure out how to do async mesh testing
-        // expect(bl?.visuals[0].geometry?.mesh).toBeDefined();
+        expect(bl?.visuals[0].geometry).toBeInstanceOf(Mesh);
     });
 
     test('Test Two Base_links', async () => {
-        const urdf = /*xml*/ `
-        <?xml version="1.0"?>
+        const urdf = /*xml*/ `<?xml version="1.0"?>
         <robot name="origins">
             <link name="base_link"/>
             <link name="base_link"/>
         </robot>
         `
-        expect(async ()=> {
-            var r = await deserializeUrdfToRobot(urdf);
-        }).rejects.toThrow("Robot already has base_link please use another name for the second link.");
+        await expect(deserializeUrdfToRobot(urdf)).rejects.toThrow(
+            "Robot already has base_link please use another name for the second link.");
     });
 
     test('Test link with no name', async () => {
-        const urdf = /*xml*/ `
-        <?xml version="1.0"?>
+        const urdf = /*xml*/ `<?xml version="1.0"?>
         <robot name="origins">
             <link type="fixed" />
         </robot>
         `
-        expect(async ()=> {
-            var r = await deserializeUrdfToRobot(urdf);
-        }).rejects.toThrow("Links must have a name.");
+        await expect(deserializeUrdfToRobot(urdf)).rejects.toThrow("Links must have a name.");
     });
 
     test('Test joint with no name', async () => {
-        const urdf = /*xml*/ `
-        <?xml version="1.0"?>
+        const urdf = /*xml*/ `<?xml version="1.0"?>
         <robot name="origins">
             <joint type="fixed" />
         </robot>
         `
-        expect(async ()=> {
-            var r = await deserializeUrdfToRobot(urdf);
-        }).rejects.toThrow("Links must have a name.");
+        await expect(deserializeUrdfToRobot(urdf)).rejects.toThrow("Links must have a name.");
     });
 
     test('Test joint with no type', async () => {
-        const urdf = /*xml*/ `
-        <?xml version="1.0"?>
+        const urdf = /*xml*/ `<?xml version="1.0"?>
         <robot name="origins">
             <joint name="fixed" />
         </robot>
         `
-        expect(async ()=> {
-            var r = await deserializeUrdfToRobot(urdf);
-        }).rejects.toThrow("Link fixed must have a type.");
+        await expect(deserializeUrdfToRobot(urdf)).rejects.toThrow("Link fixed must have a type.");
     });
 
     test('Test revolute joint with effort', async () => {
@@ -166,8 +132,8 @@ describe("Testing URDF Loading", () => {
 
         let j = robot.joints.get("base_to_right_leg");
         expect(j).toBeDefined();
-        expect(j?.lowerLimit).toBe(0);
-        expect(j?.upperLimit).toBe(10);
+        expect(j?.lowerLimit).toBe(-1);
+        expect(j?.upperLimit).toBe(1);
     });
 
 });

@@ -15,7 +15,6 @@ import {Mesh} from './GeometryMesh';
 import { RobotScene } from './RobotScene';
 
 import * as GUI from 'babylonjs-gui';
-import * as ColladaFileLoader from '@polyhobbyist/babylon-collada-loader';
 
 let currentRobotScene : RobotScene | undefined = undefined;
 

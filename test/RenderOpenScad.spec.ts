@@ -1,3 +1,5 @@
+/** @jest-environment jsdom */
+
 // Exercise the actual viewer + GeometryMesh TS; mock only conversion and scene
 // infrastructure so GLB loader completion/errors can be controlled separately.
 jest.mock('../src/openscad', () => ({ convertOpenSCAD: jest.fn() }));
@@ -10,7 +12,7 @@ jest.mock('babylonjs', () => ({
     computeWorldMatrix() {}
     dispose() {}
   },
-  SceneLoader: { ImportMesh: jest.fn() },
+  ImportMeshAsync: jest.fn(),
 }));
 jest.mock('../src/RobotScene', () => ({
   RobotScene: class {
@@ -36,16 +38,25 @@ jest.mock('../src/Robot', () => ({
 
 import { RenderOpenScadDirect, RenderOpenScadMain } from '../src/RenderOpenScad';
 import { convertOpenSCAD } from '../src/openscad';
-import { SceneLoader } from 'babylonjs';
+import { AbstractMesh, ImportMeshAsync, ISceneLoaderAsyncResult } from 'babylonjs';
 
 const convert = convertOpenSCAD as jest.Mock;
-const imports = SceneLoader.ImportMesh as jest.Mock;
+const imports = jest.mocked(ImportMeshAsync);
+let pendingImports: Array<{
+  resolve: (value: ISceneLoaderAsyncResult) => void;
+  reject: (error: Error) => void;
+}>;
 const tick = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
 const source = '/* [Deck] */\nbays = 3;\ncube(1);';
 const output = { success: true, outputData: new Uint8Array([1]) };
 function loaded(index = imports.mock.calls.length - 1) {
-  const mesh = { parent: null, computeWorldMatrix() {}, refreshBoundingInfo() {}, dispose: jest.fn() };
-  imports.mock.calls[index][4]([mesh], [], [], [], [], [], [], []);
+  const mesh: Pick<AbstractMesh, 'parent' | 'computeWorldMatrix' | 'refreshBoundingInfo' | 'dispose'> = {
+    parent: null, computeWorldMatrix: jest.fn(), refreshBoundingInfo: jest.fn(), dispose: jest.fn(),
+  };
+  pendingImports[index].resolve({
+    meshes: [mesh as AbstractMesh], particleSystems: [], skeletons: [], animationGroups: [],
+    transformNodes: [], geometries: [], lights: [], spriteManagers: [],
+  });
   return mesh;
 }
 
@@ -53,7 +64,10 @@ describe('direct viewer promises and preview safety', () => {
   beforeEach(() => {
     jest.useFakeTimers();
     convert.mockReset().mockResolvedValue(output);
-    imports.mockReset();
+    pendingImports = [];
+    imports.mockReset().mockImplementation(() => new Promise((resolve, reject) => {
+      pendingImports.push({ resolve, reject });
+    }));
     document.body.innerHTML = '';
     URL.createObjectURL = jest.fn(() => 'blob:test');
     URL.revokeObjectURL = jest.fn();
@@ -102,14 +116,17 @@ describe('direct viewer promises and preview safety', () => {
     const update = api.setConfiguration({ bays: 4 });
     const rejected = expect(update).rejects.toThrow('Invalid GLB');
     await tick();
-    imports.mock.calls[1][6](null, 'Invalid GLB');
+    pendingImports[1].reject(new Error('Invalid GLB'));
     await rejected;
     expect(oldMesh.dispose).not.toHaveBeenCalled();
     expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
     const empty = api.convertAndPreview();
     const noMeshes = expect(empty).rejects.toThrow('no meshes');
     await tick();
-    imports.mock.calls[2][4]([], [], [], [], [], [], [], []);
+    pendingImports[2].resolve({
+      meshes: [], particleSystems: [], skeletons: [], animationGroups: [],
+      transformNodes: [], geometries: [], lights: [], spriteManagers: [],
+    });
     await noMeshes;
   });
 

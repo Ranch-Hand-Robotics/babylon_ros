@@ -9,6 +9,7 @@ import { IGeometry } from "./IGeometry";
 import { Material } from "./Material";
 import path from 'path';
 import { readFileSync } from 'fs';
+import { fileURLToPath } from 'url';
 
 export class Mesh implements IGeometry {
     public uri: string = "";
@@ -116,26 +117,37 @@ export class Mesh implements IGeometry {
 
             const meshData = this.encodeBase64(normalizedStl);
 
-            BABYLON.SceneLoader.ImportMesh(
-                null,
-                '',
-                'data:;base64,' + meshData,
-                scene,
-                (mesh, ps, sk, ag, tn, g, l, sm) => { this.meshCallback(scene, mesh, ps, sk, ag, tn, g, l, sm); },
-                this.onLoadProgress,
-                (_scene, message, exception) => this.loadFailed(message, exception),
-                '.stl'
-            );
+            await this.importMeshes(scene, 'data:;base64,' + meshData, {
+                pluginExtension: '.stl',
+            });
         } catch (error) {
-            if (this.onLoadError) {
-                this.loadFailed('Failed to load ASCII STL', error);
-                return;
-            }
-            // Do not throw from fallback path; primary load already reported errors.
-            if (this.onLoadComplete) {
-                this.onLoadComplete();
-            }
+            this.loadFailed('Failed to load ASCII STL', error);
         }
+    }
+
+    private async importMeshes(
+        scene: BABYLON.Scene,
+        source: string,
+        options: BABYLON.ImportMeshOptions,
+        retryAsciiStl = false
+    ): Promise<void> {
+        let result: BABYLON.ISceneLoaderAsyncResult;
+        try {
+            result = await BABYLON.ImportMeshAsync(source, scene, {
+                ...options,
+                onProgress: this.onLoadProgress,
+            });
+        } catch (error) {
+            if (retryAsciiStl && !this.disposed) {
+                await this.retryLoadAsAsciiStl(scene);
+            } else if (!this.disposed) {
+                this.loadFailed('Failed to load model', error);
+            }
+            return;
+        }
+        this.meshCallback(scene, result.meshes, result.particleSystems, result.skeletons,
+            result.animationGroups, result.transformNodes, result.geometries,
+            result.lights, result.spriteManagers);
     }
 
     constructor(uri: string, scale: BABYLON.Vector3, forcedExtension?: string) {
@@ -153,8 +165,13 @@ export class Mesh implements IGeometry {
     }
 
     private loadFailed(message: string, exception?: unknown): void {
-        this.onLoadError?.(new Error(exception instanceof Error
-            ? `${message}: ${exception.message}` : message));
+        const error = new Error(exception instanceof Error
+            ? `${message}: ${exception.message}` : message);
+        if (this.onLoadError) {
+            this.onLoadError(error);
+        } else {
+            console.error(error);
+        }
     }
     
     public setLoadProgressCallback(callback: (event: BABYLON.ISceneLoaderProgressEvent) => void): void {
@@ -183,23 +200,14 @@ export class Mesh implements IGeometry {
                     tn.parent = rootTransform;
                 });
 
-                // Some loaders (notably GLB) can return root meshes without root transform nodes.
-                // Parent those mesh roots so this.transform scaling/rotation is always applied.
-                if (rootTransformNodes.length === 0) {
-                    this.meshes.forEach((m) => {
-                        if (!m.parent) {
-                            m.parent = rootTransform;
-                        }
-                    });
-                }
+                // Attach only roots; reparenting every GLB mesh loses its node transforms.
+                this.meshes.forEach((m) => {
+                    if (!m.parent) {
+                        m.parent = rootTransform;
+                    }
+                });
 
-                if (this.ext.toLowerCase().indexOf('.glb') !== -1) {
-                    this.meshes.forEach(m => {
-                        if (this.transform != undefined) {
-                            m.parent = this.transform;
-                        }
-                    });
-                } else if (this.ext.toLowerCase().indexOf('.stl') !== -1) {
+                if (this.ext.toLowerCase().indexOf('.stl') !== -1) {
                     this.meshes.forEach(m => {
                         if (this.transform != undefined) {
                             m.addRotation(0, 0, Math.PI).addRotation(Math.PI/2, 0, 0);
@@ -273,8 +281,10 @@ export class Mesh implements IGeometry {
         if (this.uri.startsWith("file://"))
         {
             // Handle relative paths
-            var filePath = this.uri.substring(7); 
-            if (!filePath.startsWith("/")) {
+            var filePath = this.uri.startsWith('file:///')
+                ? fileURLToPath(this.uri)
+                : this.uri.substring(7);
+            if (!path.isAbsolute(filePath)) {
                 filePath = path.join(__dirname, filePath);
             }
             this.ext = filePath.substring(filePath.lastIndexOf('.'));
@@ -290,16 +300,9 @@ export class Mesh implements IGeometry {
             this.transform.scaling = this.scale;
 
             // Force the file to be read as base64 encoded data blob
-            BABYLON.SceneLoader.ImportMesh(
-                null, 
-                "", 
-                `data:${mimeType};base64,` + meshdata, 
-                scene, 
-                (mesh, ps, sk, ag, tn, g, l, sm) => {this.meshCallback(scene, mesh, ps, sk, ag, tn, g, l,sm)}, 
-                this.onLoadProgress, 
-                (_scene, message, exception) => this.loadFailed(message, exception),
-                this.ext
-            );
+            void this.importMeshes(scene, `data:${mimeType};base64,` + meshdata, {
+                pluginExtension: this.ext,
+            });
         } else {
             const cleanUri = this.uri.split('#')[0].split('?')[0];
             let filename = cleanUri.substring(cleanUri.lastIndexOf('/') + 1);
@@ -315,17 +318,10 @@ export class Mesh implements IGeometry {
                 this.transform.scaling = this.scale;
 
                 const isStl = this.ext.toLowerCase().indexOf('.stl') !== -1;
-                BABYLON.SceneLoader.ImportMesh(
-                    null, 
-                    base, 
-                    this.uri.substring(this.uri.lastIndexOf('/') + 1), 
-                    scene, 
-                    (mesh, ps, sk, ag, tn, g, l, sm) => {this.meshCallback(scene, mesh, ps, sk, ag, tn, g, l, sm)},
-                    this.onLoadProgress,
-                    isStl ? (() => { void this.retryLoadAsAsciiStl(scene); })
-                        : ((_scene, message, exception) => this.loadFailed(message, exception)),
-                    this.ext || undefined
-                );
+                void this.importMeshes(scene, this.uri.substring(this.uri.lastIndexOf('/') + 1), {
+                    rootUrl: base,
+                    pluginExtension: this.ext || undefined,
+                }, isStl);
             }
         }
     }
