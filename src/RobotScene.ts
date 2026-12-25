@@ -13,6 +13,7 @@ import {Visual} from './Visual';
 import { JointRotationGizmo } from './JointRotationGizmo';
 import { JointPositionGizmo } from './JointPositionGizmo';
 import { Mesh } from './GeometryMesh';
+import { UsdRobot, UsdRobotAssets } from './UsdRobot';
 
 import * as GUI from 'babylonjs-gui';
 import * as ColladaFileLoader from '@ranchhandrobotics/babylon-collada-loader';
@@ -111,6 +112,11 @@ export class RobotScene {
       let axis = new BABYLON.PositionGizmo(layer);
       axis.scaleRatio = 0.5;
       axis.attachedNode = transform;
+      if (this.currentRobot instanceof UsdRobot) {
+        axis.xGizmo.dragBehavior.enabled = false;
+        axis.yGizmo.dragBehavior.enabled = false;
+        axis.zGizmo.dragBehavior.enabled = false;
+      }
       list.push(axis);
   
       let drag = () => {
@@ -178,6 +184,11 @@ export class RobotScene {
       let rotationGizmo = new BABYLON.RotationGizmo(layer);
       rotationGizmo.scaleRatio = 0.5;
       rotationGizmo.attachedNode = transform;
+      if (this.currentRobot instanceof UsdRobot) {
+        rotationGizmo.xGizmo.dragBehavior.enabled = false;
+        rotationGizmo.yGizmo.dragBehavior.enabled = false;
+        rotationGizmo.zGizmo.dragBehavior.enabled = false;
+      }
       list.push(rotationGizmo);
   
       let drag = () => {
@@ -240,7 +251,7 @@ export class RobotScene {
     console.log(`Creating gizmo for joint: ${joint.name}, type: ${joint.type}`);
 
     // Only create gizmos for non-fixed joints
-    if (joint.type === JointType.Fixed) {
+    if (joint.type === JointType.Fixed || joint.readOnly) {
       return;
     }
     
@@ -329,9 +340,7 @@ export class RobotScene {
 
     let rotationText = "";
     if (joint.type === JointType.Revolute || joint.type === JointType.Continuous) {
-      rotationText = "\nRotation: " + joint.transform.rotation.x.toFixed(3) + "," +
-              joint.transform.rotation.y.toFixed(3) + "," +
-              joint.transform.rotation.z.toFixed(3);
+      rotationText = "\nRotation: " + joint.position.toFixed(3) + " rad";
       if (!isNaN(joint.lowerLimit) && !isNaN(joint.upperLimit) && joint.lowerLimit !== joint.upperLimit && joint.type !== JointType.Continuous) {
         limitsText = "\nLimits: " + joint.lowerLimit.toFixed(2) + " to " + joint.upperLimit.toFixed(2);
       }
@@ -339,9 +348,7 @@ export class RobotScene {
 
     let positionText = "";
     if (joint.type === JointType.Prismatic) {
-      positionText = "\nPosition: " + joint.transform.position.x.toFixed(3) + "," +
-              joint.transform.position.y.toFixed(3) + "," +
-              joint.transform.position.z.toFixed(3);
+      positionText = "\nPosition: " + joint.position.toFixed(3) + " m";
     }
 
 
@@ -830,7 +837,9 @@ export class RobotScene {
     this.menuPanel.addControl(resetCameraButton);
 
     const resetButton = this.createMenuButton("reset", "Reset Robot", () => {
-      if (this.currentURDF !== undefined) {
+      if (this.currentRobot instanceof UsdRobot) {
+        this.currentRobot.resetPose();
+      } else if (this.currentURDF !== undefined) {
         this.applyURDF(this.currentURDF);
       }
     });
@@ -1295,6 +1304,37 @@ export class RobotScene {
     this.onProgressCallback(this.loadedMeshes, this.totalMeshes, averageProgress);
   }
   
+  public applyUSD(assets: UsdRobotAssets): UsdRobot {
+    if (!this.scene || assets.root.getScene() !== this.scene) {
+      throw new Error('Load USD assets into this RobotScene before applying them.');
+    }
+    if (this.currentRobot instanceof UsdRobot && this.currentRobot.container === assets.container) {
+      throw new Error('This USD container is already applied; recompose variants into a new container.');
+    }
+    const robot = UsdRobot.fromAssets(assets);
+    this.clearAxisGizmos();
+    this.clearRotationGizmos();
+    this.clearJointExerciseGizmos();
+    this.clearGridUnits();
+    this.clearStatus();
+    this.currentLoadSessionId++;
+    const previous = this.currentRobot;
+    this.currentRobot = robot;
+    this.currentURDF = undefined;
+    previous?.dispose();
+    assets.container.addAllToScene();
+    assets.root.getChildMeshes().forEach(mesh => mesh.computeWorldMatrix(true));
+    this.pendingMeshLoads = 0;
+    this.meshLoadPromises = [];
+    this.hasBeenFramed = false;
+    this.frameModel();
+    this.updateMirrorReflections();
+    for (const diagnostic of robot.diagnostics) {
+      BABYLON.Logger.Warn(`${diagnostic.primPath}${diagnostic.property ? `.${diagnostic.property}` : ''}: ${diagnostic.message}`);
+    }
+    return robot;
+  }
+
   public async applyURDF(urdfText: string, vscode: any | undefined = undefined) {
     this.clearAxisGizmos();
     this.clearRotationGizmos();

@@ -100,6 +100,53 @@ Here’s a simple example which renders a the Test Page included in this package
 </html>
 ```
 
+## OpenUSD robot kinematics (experimental)
+
+`UsdRobot` adapts meshes and transforms imported by the matching Babylon 9.40.0
+USD metadata fork. It does not parse USDA text or import a second copy of the
+visuals. Request `includeMetadata: true` and pass the loader's completion result
+to the existing visualizer:
+
+```typescript
+const robot = robotScene.applyUSD({ container, root, nodesById, metadata });
+robot.setJointPosition('/Robot/Joints/elbow', Math.PI / 4); // radians
+robot.setJointPosition('/Robot/Joints/slide', 0.05); // meters
+robot.resetPose();
+console.log(robot.diagnostics);
+```
+
+For TypeScript consumers, guard `metadata` and
+`container instanceof BABYLON.AssetContainer` before constructing the argument:
+the loader's completion callback also serves direct imports with abstract
+containers. Apply the result after awaiting `LoadAssetContainerAsync` so the
+scene loader has finished collecting its assets.
+
+The importer, worker, glue, WASM and schema-data files must come from the same
+metadata-enabled build; the published Babylon runtime does not provide this
+sidecar. Stage metadata must explicitly declare Z-up and MKS units as specified
+by [REP-0158](https://reps.openrobotics.org/rep-0158-2006/).
+
+Fixed, revolute, continuous and prismatic joints use both USD attachment frames.
+Topology follows body relationships rather than prim nesting, including reversed
+endpoints and world attachments. Initial poses are recovered from the composed
+body transforms, not drive targets. Full prim paths are the stable lookup keys;
+`ros:joint:name` is the ROS-facing name (ambiguous names require a full path).
+Imported bodies must have rigid transforms; leaf geometry may retain scale.
+
+Closed loops, excluded articulation edges, unsupported joints and multiple
+articulation roots make their connected component read-only. Constraints and
+diagnostics remain inspectable. Explicit ROS frames and resolved namespaces are
+available through `frames`, `frameIds` and `contexts`; authored optical-frame
+transforms are preserved without adding another camera-axis conversion.
+ROS interfaces and vendor properties are inspect-only: no networking,
+controllers, mimic behavior or physics simulation is executed.
+
+`UsdRobot` owns its `AssetContainer`; dispose the robot, not both separately.
+Reload/recompose variants into a new container so geometry and metadata stay
+synchronized. `RobotScene.applyUSD` consumes the existing scene's container,
+retains the importer's single coordinate conversion, and uses the existing
+camera, selection and joint exercise controls.
+
 ## OpenSCAD Support
 
 Babylon_ros now includes comprehensive OpenSCAD support for browser-based conversion and customization. The implementation uses WebAssembly to provide fast, client-side SCAD to STL conversion.

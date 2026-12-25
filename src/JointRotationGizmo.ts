@@ -118,6 +118,14 @@ export class JointRotationGizmo extends BABYLON.Gizmo {
 
     protected _rotationShaderMaterial: BABYLON.ShaderMaterial;
 
+    private updateShaderLimits(): void {
+        const lower = this.associatedJoint?.lowerLimit ?? -Infinity;
+        const upper = this.associatedJoint?.upperLimit ?? Infinity;
+        this._rotationShaderMaterial.setVector2("limits", new BABYLON.Vector2(
+            Number.isFinite(lower) ? lower : this.angle - 2 * Math.PI,
+            Number.isFinite(upper) ? upper : this.angle + 2 * Math.PI));
+    }
+
     /**
      * Creates a JointRotationGizmo
      * @param color The color of the gizmo
@@ -143,6 +151,7 @@ export class JointRotationGizmo extends BABYLON.Gizmo {
         super(gizmoLayer);
         this._parent = parent;
         this.associatedJoint = associatedJoint;
+        this.angle = associatedJoint?.position ?? 0;
         
         this.enableLimits = enableLimits;
 
@@ -201,19 +210,19 @@ export class JointRotationGizmo extends BABYLON.Gizmo {
         this.rotationColor = hoverColor;
         
         // Set initial limit values in the shader
-        this._rotationShaderMaterial.setVector2("limits", new BABYLON.Vector2(this.associatedJoint?.lowerLimit, this.associatedJoint?.upperLimit));
+        this.updateShaderLimits();
         // Use setFloat to pass boolean value (1.0 for true, 0.0 for false)
         this._rotationShaderMaterial.setFloat("enableLimits", this.enableLimits ? 1.0 : 0.0);
 
         this._rotationDisplayPlane.material = this._rotationShaderMaterial;
         this._rotationDisplayPlane.visibility = 0.999;
 
-        this._gizmoMesh.lookAt(this._rootMesh.position.add(associatedJoint?.axis || BABYLON.Vector3.Zero()));
+        this._gizmoMesh.lookAt(this._rootMesh.position.add(associatedJoint?.motionAxis || BABYLON.Vector3.Zero()));
         this._rootMesh.addChild(this._gizmoMesh, BABYLON.Gizmo.PreserveScaling);
         this._gizmoMesh.scaling.scaleInPlace(1 / 3);
         
         // Add drag behavior to handle events when the gizmo is dragged
-        this.dragBehavior = new BABYLON.PointerDragBehavior({ dragPlaneNormal: associatedJoint?.axis || BABYLON.Vector3.Zero() });
+        this.dragBehavior = new BABYLON.PointerDragBehavior({ dragPlaneNormal: associatedJoint?.motionAxis || BABYLON.Vector3.Zero() });
         this.dragBehavior.moveAttached = false;
         this.dragBehavior.maxDragAngle = JointRotationGizmo.MaxDragAngle;
         this.dragBehavior._useAlternatePickedPointAboveMaxDragAngle = true;
@@ -252,8 +261,6 @@ export class JointRotationGizmo extends BABYLON.Gizmo {
 
         const tmpSnapEvent = { snapDistance: 0 };
         let currentSnapDragDistance = 0;
-        const tmpMatrix = new BABYLON.Matrix();
-        const amountToRotate = new BABYLON.Quaternion();
         
         this.dragBehavior.onDragObservable.add((event) => {
             if (this.attachedNode) {
@@ -290,8 +297,8 @@ export class JointRotationGizmo extends BABYLON.Gizmo {
                 const dot = BABYLON.Vector3.Dot(newVector, originalVector);
                 let angle = Math.atan2(cross.length(), dot) * this.sensitivity;
                 
-                planeNormalTowardsCamera.copyFrom(associatedJoint?.axis || BABYLON.Vector3.Zero());
-                localPlaneNormalTowardsCamera.copyFrom(associatedJoint?.axis || BABYLON.Vector3.Zero());
+                planeNormalTowardsCamera.copyFrom(associatedJoint?.motionAxis || BABYLON.Vector3.Zero());
+                localPlaneNormalTowardsCamera.copyFrom(associatedJoint?.motionAxis || BABYLON.Vector3.Zero());
                 
                 if (this.updateGizmoRotationToMatchAttachedMesh) {
                     nodeQuaternion.toRotationMatrix(rotationMatrix);
@@ -338,7 +345,7 @@ export class JointRotationGizmo extends BABYLON.Gizmo {
                 const rawAngleChange = cameraFlipped ? -angle : angle;
                 
                 // Calculate the new accumulated angle
-                let newAngle = this.angle + rawAngleChange;
+                let newAngle = (this.associatedJoint?.position ?? this.angle) + rawAngleChange;
                 
                 // Apply joint limits if enabled - prevent exceeding limits instead of correcting after
                 if (this.enableLimits && this.associatedJoint) {
@@ -352,35 +359,8 @@ export class JointRotationGizmo extends BABYLON.Gizmo {
                     }
                 }
 
-                // Convert angle and axis to quaternion
-                const quaternionCoefficient = Math.sin(angle / 2);
-                amountToRotate.set(
-                    planeNormalTowardsCamera.x * quaternionCoefficient,
-                    planeNormalTowardsCamera.y * quaternionCoefficient,
-                    planeNormalTowardsCamera.z * quaternionCoefficient,
-                    Math.cos(angle / 2)
-                );
-
-                // If the meshes local scale is inverted, adjust rotation
-                if (tmpMatrix.determinant() > 0) {
-                    const tmpVector = new BABYLON.Vector3();
-                    amountToRotate.toEulerAnglesToRef(tmpVector);
-                    BABYLON.Quaternion.RotationYawPitchRollToRef(tmpVector.y, -tmpVector.x, -tmpVector.z, amountToRotate);
-                }
-
-                if (this.updateGizmoRotationToMatchAttachedMesh) {
-                    // Rotate selected mesh quaternion over fixed axis
-                    nodeQuaternion.multiplyToRef(amountToRotate, nodeQuaternion);
-                    nodeQuaternion.normalize();
-                    // recompose matrix
-                    BABYLON.Matrix.ComposeToRef(nodeScale, nodeQuaternion, nodeTranslation, this.attachedNode.getWorldMatrix());
-                } else {
-                    // Rotate selected mesh quaternion over rotated axis
-                    amountToRotate.toRotationMatrix(BABYLON.TmpVectors.Matrix[0]);
-                    const translation = this.attachedNode.getWorldMatrix().getTranslation();
-                    this.attachedNode.getWorldMatrix().multiplyToRef(BABYLON.TmpVectors.Matrix[0], this.attachedNode.getWorldMatrix());
-                    this.attachedNode.getWorldMatrix().setTranslation(translation);
-                }
+                if (!this.associatedJoint || this.associatedJoint.readOnly) return;
+                newAngle = this.associatedJoint.setPosition(newAngle, this.enableLimits);
 
                 lastDragPosition.copyFrom(event.dragPlanePoint);
                 if (snapped) {
@@ -393,10 +373,9 @@ export class JointRotationGizmo extends BABYLON.Gizmo {
                 
                 // Update shader with current angles and limits
                 this._rotationShaderMaterial.setVector3("angles", this._angles);
-                this._rotationShaderMaterial.setVector2("limits", new BABYLON.Vector2(this.associatedJoint?.lowerLimit, this.associatedJoint?.upperLimit));
+                this.updateShaderLimits();
                 this._rotationShaderMaterial.setFloat("enableLimits", this.enableLimits ? 1.0 : 0.0);
                 
-                this._matrixChanged();
             }
         });
 

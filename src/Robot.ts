@@ -25,6 +25,16 @@ export class Robot {
       this.materials.set("default", mat);
       this.materials.set("collision", new CollisionMaterial());
     }
+
+    public setJointPosition(nameOrPath: string, position: number): number {
+      const joint = this.joints.get(nameOrPath);
+      if (joint) return joint.setPosition(position);
+      const matches = [...this.joints.values()].filter(candidate => candidate.name === nameOrPath);
+      if (matches.length !== 1) {
+        throw new Error(`Joint ${nameOrPath} is ${matches.length ? 'ambiguous; use its prim path' : 'unknown'}.`);
+      }
+      return matches[0].setPosition(position);
+    }
     
     create(scene: BABYLON.Scene) {
       this.transform = new BABYLON.TransformNode(this.name, scene);

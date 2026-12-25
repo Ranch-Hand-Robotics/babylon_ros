@@ -143,78 +143,31 @@ export class JointPositionGizmo extends BABYLON.Gizmo {
         this._gizmoMesh.addChild(arrow as BABYLON.Mesh);
         this._gizmoMesh.addChild(collider as BABYLON.Mesh);
 
-        this._gizmoMesh.lookAt(this._rootMesh.position.add(this.associatedJoint?.axis || BABYLON.Vector3.Zero()));
+        this._gizmoMesh.lookAt(this._rootMesh.position.add(this.associatedJoint?.motionAxis || BABYLON.Vector3.Zero()));
         //this._gizmoMesh.scaling.scaleInPlace(1 / 3);
         this._gizmoMesh.parent = this._rootMesh;
 
         // Add drag behavior to handle events when the gizmo is dragged
-        this.dragBehavior = new BABYLON.PointerDragBehavior({ dragAxis: this.associatedJoint?.axis || BABYLON.Vector3.Zero() });
+        this.dragBehavior = new BABYLON.PointerDragBehavior({ dragAxis: this.associatedJoint?.motionAxis || BABYLON.Vector3.Zero() });
         this.dragBehavior.moveAttached = false;
         this.dragBehavior.updateDragPlane = false;
         this._rootMesh.addBehavior(this.dragBehavior);        
           this.dragBehavior.onDragObservable.add((event) => {
             if (this.attachedNode) {
+                  if (this.associatedJoint) {
+                      if (this.associatedJoint.readOnly) return;
+                      const axis = BABYLON.Vector3.TransformNormal(
+                          this.associatedJoint.motionAxis,
+                          this.attachedNode.computeWorldMatrix(true)).normalize();
+                      const distance = BABYLON.Vector3.Dot(event.delta, axis);
+                      this.associatedJoint.setPosition(this.associatedJoint.position + distance);
+                      return;
+                  }
                 // Keep world translation and use it to update world transform
                 // if the node has parent, the local transform properties (position, rotation, scale)
                 // will be recomputed in _matrixChanged function
                 
                 let matrixChanged: boolean = false;
-                // Check if limits are enabled and enforce them
-                if (this.associatedJoint && 
-                    (this.associatedJoint.lowerLimit !== 0 || this.associatedJoint.upperLimit !== 0)) {
-                    // Get the joint's origin as the reference point
-                    const jointOrigin = this.associatedJoint.origin.clone();
-                    
-                    // Get current position of the attached node
-                    const currentPos = BABYLON.TmpVectors.Vector3[3];
-                    this.attachedNode.getWorldMatrix().getTranslationToRef(currentPos);
-                    
-                    // Calculate current displacement vector from joint origin to current position
-                    const currentDisplacementVector = jointOrigin.subtract(currentPos);
-                    
-                    // Project the current displacement onto the joint axis to get scalar position along axis
-                    const jointAxis = this.associatedJoint.axis.normalize();
-                    const currentPosOnAxis = BABYLON.Vector3.Dot(currentDisplacementVector, jointAxis);
-                      // Project the movement delta onto the joint axis
-                    const deltaOnAxis = BABYLON.Vector3.Dot(event.delta, jointAxis);
-                    
-                    // Store the original delta for reference
-                    const originalDelta = event.delta.clone();
-                    
-                    // Calculate new position along axis after applying delta
-                    const newPosOnAxis = currentPosOnAxis + deltaOnAxis;
-                    
-                    console.log(`Current position along axis: ${currentPosOnAxis.toFixed(3)}`);
-                    console.log(`Delta along axis: ${deltaOnAxis.toFixed(3)}`);
-                    console.log(`New position along axis: ${newPosOnAxis.toFixed(3)}`);
-                    console.log(`Limits: [${this.associatedJoint.lowerLimit.toFixed(3)}, ${this.associatedJoint.upperLimit.toFixed(3)}]`);
-                    
-                    if (newPosOnAxis < this.associatedJoint.lowerLimit) {
-                        // If moving away from the lower limit (positive delta), allow the movement
-                        if (deltaOnAxis > 0 && currentPosOnAxis <= this.associatedJoint.lowerLimit) {
-                            console.log(`Allowing movement away from lower limit`);
-                            // We allow the movement to proceed
-                        } else {
-                            // We're trying to move further beyond the lower limit
-                            console.log(`Movement aborted: would exceed lower limit (${this.associatedJoint.lowerLimit.toFixed(3)})`);
-                            event.delta.scaleInPlace(0); // Cancel the movement completely
-                            return; // Exit early
-                        }
-                    } else if (newPosOnAxis > this.associatedJoint.upperLimit) {
-                        // If moving away from the lower limit (positive delta), allow the movement
-                        if (deltaOnAxis < 0 && currentPosOnAxis >= this.associatedJoint.upperLimit) {
-                            console.log(`Allowing movement away from upper limit`);
-                        } else {
-                            console.log(`Movement aborted: would exceed upper limit (${this.associatedJoint.upperLimit.toFixed(3)})`);
-                            event.delta.scaleInPlace(0); // Cancel the movement completely
-                            return; // Exit early
-                        }
-                    } else {
-                        // If we get here, the movement is within limits, so we allow it to proceed normally
-                        console.log(`Movement within limits: ${newPosOnAxis.toFixed(3)} is between [${this.associatedJoint.lowerLimit.toFixed(3)}, ${this.associatedJoint.upperLimit.toFixed(3)}]`);
-                    }
-                }
-                
                 this.attachedNode.getWorldMatrix().getTranslationToRef(BABYLON.TmpVectors.Vector3[2]);
                 BABYLON.TmpVectors.Vector3[2].addInPlace(event.delta);
                 if (this.dragBehavior.validateDrag(BABYLON.TmpVectors.Vector3[2])) {
