@@ -9,7 +9,7 @@ import * as GUI from 'babylonjs-gui';
 /**
  * ViewCubeGizmo - A 3D navigation cube for camera orientation control
  * Positioned in the lower right corner of the viewport.
- * 
+ *
  * Features:
  * - 6 clickable face buttons (X+/X-, Y+/Y-, Z+/Z-) in a cross pattern
  * - Color-coded buttons matching world axis colors (Red=X, Green=Y, Blue=Z)
@@ -32,7 +32,7 @@ export class ViewCubeGizmo {
   private disposeObserver: BABYLON.Observer<BABYLON.Scene>;
   private keyboardObserver: BABYLON.Observer<BABYLON.KeyboardInfo> | null = null;
   private disposed = false;
-  
+
   // Face orientations for the view cube
   // ROS axes are rotated -PI/2 around X: X -> X, Y -> -Z, Z -> Y.
   // Each entry is [alpha, beta]; stay 0.01 radians off the poles to avoid singularities.
@@ -71,7 +71,7 @@ export class ViewCubeGizmo {
     this.cubeGrid = this.createCubeGrid();
     this.createFaceButtons();
     this.homeButton = this.createHomeButton();
-    
+
     // Update visual state based on camera orientation
     this.renderObserver = this.scene.onBeforeRenderObservable.add(() => {
       this.updateVisualState();
@@ -89,7 +89,7 @@ export class ViewCubeGizmo {
     container.topInPixels = -20;
     container.thickness = 0;
     container.background = "transparent";
-    
+
     this.guiTexture.addControl(container);
     return container;
   }
@@ -100,13 +100,13 @@ export class ViewCubeGizmo {
     grid.heightInPixels = 120;
     grid.horizontalAlignment = GUI.Control.HORIZONTAL_ALIGNMENT_CENTER;
     grid.verticalAlignment = GUI.Control.VERTICAL_ALIGNMENT_TOP;
-    
+
     // Create a 3x3 grid for the cube faces
     for (let i = 0; i < 3; i++) {
       grid.addRowDefinition(1/3);
       grid.addColumnDefinition(1/3);
     }
-    
+
     this.container.addControl(grid);
     return grid;
   }
@@ -117,7 +117,7 @@ export class ViewCubeGizmo {
     // Middle row: [Y-, X+, Y+]
     // Bottom row: [X-, Z-, empty]
     // This places opposing faces visually separated for intuitive navigation
-    
+
     const layout = [
       { face: 'Z+', row: 0, col: 1 },
       { face: 'Y-', row: 1, col: 0 },
@@ -144,21 +144,21 @@ export class ViewCubeGizmo {
     button.fontSize = "14px";
     button.fontWeight = "bold";
     button.thickness = 2;
-    
+
     button.onPointerUpObservable.add(() => {
       this.rotateCameraToFace(face);
     });
-    
+
     button.onPointerEnterObservable.add(() => {
       button.alpha = 0.7;
       button.thickness = 3;
     });
-    
+
     button.onPointerOutObservable.add(() => {
       button.alpha = 1.0;
       button.thickness = 2;
     });
-    
+
     return button;
   }
 
@@ -175,21 +175,21 @@ export class ViewCubeGizmo {
     homeButton.verticalAlignment = GUI.Control.VERTICAL_ALIGNMENT_BOTTOM;
     homeButton.topInPixels = 0;
     homeButton.thickness = 2;
-    
+
     homeButton.onPointerUpObservable.add(() => {
       this.resetCamera();
     });
-    
+
     homeButton.onPointerEnterObservable.add(() => {
       homeButton.background = "rgba(120, 120, 120, 0.9)";
       homeButton.thickness = 3;
     });
-    
+
     homeButton.onPointerOutObservable.add(() => {
       homeButton.background = "rgba(80, 80, 80, 0.9)";
       homeButton.thickness = 2;
     });
-    
+
     this.container.addControl(homeButton);
     return homeButton;
   }
@@ -198,21 +198,21 @@ export class ViewCubeGizmo {
     // Highlight the face that is closest to the current view
     const currentAlpha = this.camera.alpha;
     const currentBeta = this.camera.beta;
-    
+
     let closestFace = 'X+';
     let minDiff = Number.MAX_VALUE;
-    
+
     for (const [face, [alpha, beta]] of Object.entries(this.FACE_ORIENTATIONS)) {
       const dot = Math.sin(beta) * Math.sin(currentBeta) * Math.cos(alpha - currentAlpha)
         + Math.cos(beta) * Math.cos(currentBeta);
       const diff = Math.acos(BABYLON.Scalar.Clamp(dot, -1, 1));
-      
+
       if (diff < minDiff) {
         minDiff = diff;
         closestFace = face;
       }
     }
-    
+
     // Update button appearance to highlight the active face
     this.faceButtons.forEach((button, face) => {
       if (face === closestFace && minDiff < 0.5) {
@@ -237,36 +237,36 @@ export class ViewCubeGizmo {
       console.warn(`Unknown face: ${face}`);
       return;
     }
-    
+
     this.cancelAnimation();
-    
+
     const [targetAlpha, targetBeta] = orientation;
-    
+
     // Smoothly animate camera to target orientation
     const frameCount = 30;
     let frame = 0;
-    
+
     const startAlpha = this.camera.alpha;
     const startBeta = this.camera.beta;
-    
+
     // Handle alpha angle wrapping for shortest path
     const deltaAlpha = this.normalizeAngle(targetAlpha - startAlpha);
-    
+
     const animation = () => {
       frame++;
       const t = frame / frameCount;
       const eased = this.easeInOutCubic(t);
-      
+
       this.camera.alpha = startAlpha + deltaAlpha * eased;
       this.camera.beta = startBeta + (targetBeta - startBeta) * eased;
-      
+
       if (frame < frameCount) {
         this.currentAnimationFrame = requestAnimationFrame(animation);
       } else {
         this.currentAnimationFrame = null;
       }
     };
-    
+
     animation();
   }
 

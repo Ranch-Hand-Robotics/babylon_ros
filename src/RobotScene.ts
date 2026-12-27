@@ -88,7 +88,7 @@ export class RobotScene {
   
   // Enhanced visuals properties
   private enhancedVisualsEnabled: boolean = true;
-  
+
   // View cube gizmo
   private viewCubeGizmo: ViewCubeGizmo | undefined = undefined;
       
@@ -1182,7 +1182,7 @@ export class RobotScene {
     
     // Create hamburger menu system
     this.createHamburgerMenu();
-    
+
     // Create view cube gizmo for navigation
     this.viewCubeGizmo?.dispose();
     if (this.camera && this.UILayer) {
