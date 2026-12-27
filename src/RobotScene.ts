@@ -394,6 +394,7 @@ export class RobotScene {
   }
 
   public resetCamera() {
+    this.viewCubeGizmo?.cancelAnimation();
     if (this.camera) {
       if (this.hasBeenFramed) {
         // Use the saved auto-framing position
@@ -1183,6 +1184,7 @@ export class RobotScene {
     this.createHamburgerMenu();
     
     // Create view cube gizmo for navigation
+    this.viewCubeGizmo?.dispose();
     if (this.camera && this.UILayer) {
       this.viewCubeGizmo = new ViewCubeGizmo(
         this.scene,

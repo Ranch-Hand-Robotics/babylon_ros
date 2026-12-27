@@ -28,16 +28,21 @@ export class ViewCubeGizmo {
   private resetCameraCallback: () => void;
   private faceButtons: Map<string, GUI.Button> = new Map();
   private currentAnimationFrame: number | null = null;
+  private renderObserver: BABYLON.Observer<BABYLON.Scene>;
+  private disposeObserver: BABYLON.Observer<BABYLON.Scene>;
+  private keyboardObserver: BABYLON.Observer<BABYLON.KeyboardInfo> | null = null;
+  private disposed = false;
   
   // Face orientations for the view cube
-  // Each entry is [alpha, beta] for camera positioning
+  // ROS axes are rotated -PI/2 around X: X -> X, Y -> -Z, Z -> Y.
+  // Each entry is [alpha, beta]; stay 0.01 radians off the poles to avoid singularities.
   private readonly FACE_ORIENTATIONS: { [key: string]: [number, number] } = {
-    'X+': [0, Math.PI / 2],              // Front - Red
-    'X-': [Math.PI, Math.PI / 2],        // Back - Dark Red
-    'Y+': [Math.PI / 2, Math.PI / 2],    // Right - Green
-    'Y-': [-Math.PI / 2, Math.PI / 2],   // Left - Dark Green
-    'Z+': [0, 0.1],                      // Top - Blue (0.1 instead of 0 to avoid gimbal lock)
-    'Z-': [0, Math.PI - 0.1]             // Bottom - Dark Blue
+    'X+': [0, Math.PI / 2],
+    'X-': [Math.PI, Math.PI / 2],
+    'Y+': [-Math.PI / 2, Math.PI / 2],
+    'Y-': [Math.PI / 2, Math.PI / 2],
+    'Z+': [0, 0.01],
+    'Z-': [0, Math.PI - 0.01]
   };
 
   // Colors matching the world axis display
@@ -68,9 +73,10 @@ export class ViewCubeGizmo {
     this.homeButton = this.createHomeButton();
     
     // Update visual state based on camera orientation
-    this.scene.onBeforeRenderObservable.add(() => {
+    this.renderObserver = this.scene.onBeforeRenderObservable.add(() => {
       this.updateVisualState();
     });
+    this.disposeObserver = this.scene.onDisposeObservable.add(() => this.dispose());
   }
 
   private createContainer(): GUI.Rectangle {
@@ -171,7 +177,7 @@ export class ViewCubeGizmo {
     homeButton.thickness = 2;
     
     homeButton.onPointerUpObservable.add(() => {
-      this.resetCameraCallback();
+      this.resetCamera();
     });
     
     homeButton.onPointerEnterObservable.add(() => {
@@ -197,9 +203,9 @@ export class ViewCubeGizmo {
     let minDiff = Number.MAX_VALUE;
     
     for (const [face, [alpha, beta]] of Object.entries(this.FACE_ORIENTATIONS)) {
-      const alphaDiff = Math.abs(this.normalizeAngle(alpha - currentAlpha));
-      const betaDiff = Math.abs(beta - currentBeta);
-      const diff = alphaDiff + betaDiff;
+      const dot = Math.sin(beta) * Math.sin(currentBeta) * Math.cos(alpha - currentAlpha)
+        + Math.cos(beta) * Math.cos(currentBeta);
+      const diff = Math.acos(BABYLON.Scalar.Clamp(dot, -1, 1));
       
       if (diff < minDiff) {
         minDiff = diff;
@@ -221,23 +227,18 @@ export class ViewCubeGizmo {
   }
 
   private normalizeAngle(angle: number): number {
-    while (angle > Math.PI) angle -= 2 * Math.PI;
-    while (angle < -Math.PI) angle += 2 * Math.PI;
-    return angle;
+    return Math.atan2(Math.sin(angle), Math.cos(angle));
   }
 
   private rotateCameraToFace(face: string): void {
+    if (this.disposed) return;
     const orientation = this.FACE_ORIENTATIONS[face];
     if (!orientation) {
       console.warn(`Unknown face: ${face}`);
       return;
     }
     
-    // Cancel any in-progress animation
-    if (this.currentAnimationFrame !== null) {
-      cancelAnimationFrame(this.currentAnimationFrame);
-      this.currentAnimationFrame = null;
-    }
+    this.cancelAnimation();
     
     const [targetAlpha, targetBeta] = orientation;
     
@@ -249,9 +250,7 @@ export class ViewCubeGizmo {
     const startBeta = this.camera.beta;
     
     // Handle alpha angle wrapping for shortest path
-    let deltaAlpha = targetAlpha - startAlpha;
-    while (deltaAlpha > Math.PI) deltaAlpha -= 2 * Math.PI;
-    while (deltaAlpha < -Math.PI) deltaAlpha += 2 * Math.PI;
+    const deltaAlpha = this.normalizeAngle(targetAlpha - startAlpha);
     
     const animation = () => {
       frame++;
@@ -281,7 +280,16 @@ export class ViewCubeGizmo {
    * Set up keyboard controls for view cube navigation
    */
   public setupKeyboardControls(): void {
-    this.scene.onKeyboardObservable.add((kbInfo) => {
+    if (this.disposed || this.keyboardObserver) return;
+    this.keyboardObserver = this.scene.onKeyboardObservable.add((kbInfo) => {
+      const event = kbInfo.event as KeyboardEvent;
+      const target = event.target;
+      if (event.defaultPrevented || event.repeat || event.ctrlKey || event.altKey || event.metaKey
+        || event.shiftKey || event.isComposing
+        || (target instanceof Element
+          && target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])'))) {
+        return;
+      }
       if (kbInfo.type === BABYLON.KeyboardEventTypes.KEYDOWN) {
         switch (kbInfo.event.key.toLowerCase()) {
           case '1':
@@ -303,20 +311,47 @@ export class ViewCubeGizmo {
             this.rotateCameraToFace('Z-');
             break;
           case 'h':
-            this.resetCameraCallback();
+            this.resetCamera();
             break;
         }
       }
     });
   }
 
+  private resetCamera(): void {
+    if (this.disposed) return;
+    this.cancelAnimation();
+    this.resetCameraCallback();
+  }
+
+  /**
+   * Stop navigation and camera inertia before resetting or changing views.
+   */
+  public cancelAnimation(): void {
+    if (this.currentAnimationFrame !== null) {
+      cancelAnimationFrame(this.currentAnimationFrame);
+      this.currentAnimationFrame = null;
+    }
+    this.camera.inertialAlphaOffset = 0;
+    this.camera.inertialBetaOffset = 0;
+    this.camera.inertialRadiusOffset = 0;
+    this.camera.inertialPanningX = 0;
+    this.camera.inertialPanningY = 0;
+  }
+
   /**
    * Dispose of all resources
    */
   public dispose(): void {
-    if (this.container) {
-      this.guiTexture.removeControl(this.container);
-      this.container.dispose();
-    }
+    if (this.disposed) return;
+    this.disposed = true;
+    this.cancelAnimation();
+    this.scene.onBeforeRenderObservable.remove(this.renderObserver);
+    this.scene.onKeyboardObservable.remove(this.keyboardObserver);
+    this.scene.onDisposeObservable.remove(this.disposeObserver);
+    this.keyboardObserver = null;
+    this.guiTexture.removeControl(this.container);
+    this.container.dispose();
+    this.faceButtons.clear();
   }
 }
