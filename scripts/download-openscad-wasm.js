@@ -9,12 +9,12 @@
 const fs = require('fs');
 const path = require('path');
 const https = require('https');
+const crypto = require('crypto');
 const AdmZip = require('adm-zip');
 
 const OWNER = 'Ranch-Hand-Robotics';
 const REPO = 'openscad-wasm';
 const OUTPUT_DIR = path.join(__dirname, '..', 'openscad-wasm-build');
-const TMP_ZIP_PATH = path.join(OUTPUT_DIR, 'collateral.zip');
 
 // Files to download from the release
 const FILES_TO_DOWNLOAD = [
@@ -24,53 +24,35 @@ const FILES_TO_DOWNLOAD = [
   'openscad.fonts.js'
 ];
 
-async function fetchJSON(url) {
+async function fetchBuffer(url, redirects = 5) {
   return new Promise((resolve, reject) => {
     https.get(url, { headers: { 'User-Agent': 'babylon_ros-downloader' } }, (res) => {
-      let data = '';
-      res.on('data', chunk => data += chunk);
-      res.on('end', () => {
-        try {
-          resolve(JSON.parse(data));
-        } catch (e) {
-          reject(new Error(`Failed to parse JSON from ${url}: ${e.message}`));
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume();
+        if (redirects === 0) {
+          reject(new Error(`Too many redirects: ${url}`));
+        } else {
+          fetchBuffer(new URL(res.headers.location, url).href, redirects - 1)
+            .then(resolve, reject);
         }
-      });
+        return;
+      }
+      if (res.statusCode !== 200) {
+        res.resume();
+        reject(new Error(`HTTP ${res.statusCode}: ${url}`));
+        return;
+      }
+      const chunks = [];
+      res.on('data', chunk => chunks.push(Buffer.from(chunk)));
+      res.on('error', reject);
+      res.on('aborted', () => reject(new Error(`Download interrupted: ${url}`)));
+      res.on('end', () => resolve(Buffer.concat(chunks)));
     }).on('error', reject);
   });
 }
 
-async function downloadFile(url, outputPath) {
-  return new Promise((resolve, reject) => {
-    const dir = path.dirname(outputPath);
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
-    }
-
-    const file = fs.createWriteStream(outputPath);
-    https.get(url, { headers: { 'User-Agent': 'babylon_ros-downloader' } }, (res) => {
-      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-        // Follow redirect
-        downloadFile(res.headers.location, outputPath).then(resolve).catch(reject);
-        return;
-      }
-      
-      if (res.statusCode !== 200) {
-        file.close();
-        reject(new Error(`HTTP ${res.statusCode}: ${url}`));
-        return;
-      }
-
-      res.pipe(file);
-      file.on('finish', () => {
-        file.close();
-        resolve();
-      });
-    }).on('error', (err) => {
-      fs.unlink(outputPath, () => {});
-      reject(err);
-    });
-  });
+async function fetchJSON(url) {
+  return JSON.parse((await fetchBuffer(url)).toString('utf8'));
 }
 
 function ensureDir(dirPath) {
@@ -111,6 +93,7 @@ function extractCollateralZip(zipPath, buildDir) {
 
   ensureDir(buildDir);
   const extracted = [];
+  const pending = [];
 
   for (const file of FILES_TO_DOWNLOAD) {
     const entryPath = findZipEntryPath(entries, file);
@@ -123,53 +106,62 @@ function extractCollateralZip(zipPath, buildDir) {
       throw new Error(`Failed to resolve ZIP entry for ${file}`);
     }
 
-    const outputPath = path.join(buildDir, file);
     const data = entry.getData();
-    fs.writeFileSync(outputPath, data);
-    const size = fs.statSync(outputPath).size;
+    const size = data.length;
 
     if (size <= 0) {
       throw new Error(`Extracted ${file} is empty`);
     }
 
     extracted.push({ file, size, source: entryPath });
+    pending.push({ file, data });
+  }
+
+  for (const { file, data } of pending) {
+    fs.writeFileSync(path.join(buildDir, file), data);
   }
 
   return extracted;
 }
 
-async function main() {
+async function main({
+  outputDir = OUTPUT_DIR,
+  tag = process.env.OPENSCAD_WASM_TAG || '',
+  force = process.argv.includes('--force')
+} = {}) {
+  const tmpZipPath = path.join(outputDir, 'collateral.zip');
   try {
     // Skip download if all required files already exist
-    const buildDir = path.join(OUTPUT_DIR, 'build');
+    const buildDir = path.join(outputDir, 'build');
     const allFilesPresent = FILES_TO_DOWNLOAD.every(f =>
-      fs.existsSync(path.join(buildDir, f))
+      fs.existsSync(path.join(buildDir, f)) &&
+      fs.statSync(path.join(buildDir, f)).size > 0
     );
+    const versionFile = path.join(outputDir, 'version.json');
+    const version = fs.existsSync(versionFile)
+      ? JSON.parse(fs.readFileSync(versionFile, 'utf8')).version
+      : 'unknown';
 
-    if (allFilesPresent) {
-      const versionFile = path.join(OUTPUT_DIR, 'version.json');
-      const version = fs.existsSync(versionFile)
-        ? JSON.parse(fs.readFileSync(versionFile, 'utf8')).version
-        : 'unknown';
+    if (!force && allFilesPresent && (!tag || version === tag)) {
       console.log(`openscad-wasm already present (${version}). Skipping download.`);
-      console.log(`Run "npm run download-openscad" directly to force a re-download.`);
+      console.log(`Run "npm run download-openscad -- --force" to re-download.`);
       return;
     }
 
-    console.log(`Fetching latest release from ${OWNER}/${REPO}...`);
+    console.log(`Fetching ${tag || 'latest'} release from ${OWNER}/${REPO}...`);
 
     // Get latest release metadata
     const release = await fetchJSON(
-      `https://api.github.com/repos/${OWNER}/${REPO}/releases/latest`
+      `https://api.github.com/repos/${OWNER}/${REPO}/releases/${tag ? `tags/${encodeURIComponent(tag)}` : 'latest'}`
     );
 
     if (!release || !release.tag_name) {
       throw new Error(`No latest release found for ${OWNER}/${REPO}`);
     }
 
-    const version = release.tag_name;
+    const releaseVersion = release.tag_name;
 
-    console.log(`Latest version: ${version}`);
+    console.log(`Release version: ${releaseVersion}`);
     console.log(`Release: ${release.name}`);
     console.log(`URL: ${release.html_url}`);
 
@@ -182,57 +174,77 @@ async function main() {
     if (!collateralZipAsset?.browser_download_url) {
       throw new Error('Could not find collateral ZIP asset in latest release');
     }
+    const checksumAsset = assets.find(asset =>
+      asset.name === collateralZipAsset.name.replace(/\.zip$/i, '.sha256')
+    );
+    if (!checksumAsset?.browser_download_url) {
+      throw new Error('Could not find collateral SHA256 asset in release');
+    }
 
     console.log(`Collateral asset: ${collateralZipAsset.name}`);
     console.log(`\nDownloading and extracting artifacts...`);
 
-    ensureDir(OUTPUT_DIR);
+    ensureDir(outputDir);
 
-    console.log(`  Downloading ${collateralZipAsset.name}...`);    await downloadFile(collateralZipAsset.browser_download_url, TMP_ZIP_PATH);
+    console.log(`  Downloading ${collateralZipAsset.name}...`);
+    const zipData = await fetchBuffer(collateralZipAsset.browser_download_url);
+    const checksum = (await fetchBuffer(checksumAsset.browser_download_url))
+      .toString('utf8').trim().split(/\s+/)[0];
+    const actualChecksum = crypto.createHash('sha256').update(zipData).digest('hex');
+    if (!/^[a-f0-9]{64}$/i.test(checksum) || checksum.toLowerCase() !== actualChecksum) {
+      throw new Error('Collateral ZIP SHA256 checksum mismatch');
+    }
+    fs.writeFileSync(tmpZipPath, zipData);
 
-    const zipSize = fs.statSync(TMP_ZIP_PATH).size;
+    const zipSize = zipData.length;
     if (zipSize <= 0) {
       throw new Error('Downloaded collateral ZIP is empty');
     }
 
     console.log(`    ✓ ${collateralZipAsset.name} (${zipSize} bytes)`);
 
-    const extracted = extractCollateralZip(TMP_ZIP_PATH, buildDir);
+    const extracted = extractCollateralZip(tmpZipPath, buildDir);
     for (const item of extracted) {
       console.log(`    ✓ ${item.file} (${item.size} bytes) ← ${item.source}`);
     }
 
     // Cleanup temporary ZIP
-    if (fs.existsSync(TMP_ZIP_PATH)) {
-      fs.unlinkSync(TMP_ZIP_PATH);
+    if (fs.existsSync(tmpZipPath)) {
+      fs.unlinkSync(tmpZipPath);
     }
 
     // Write version info
-    const versionFile = path.join(OUTPUT_DIR, 'version.json');
     fs.writeFileSync(versionFile, JSON.stringify({
-      version,
+      version: releaseVersion,
       downloadedAt: new Date().toISOString(),
       releaseUrl: release.html_url,
       repo: `${OWNER}/${REPO}`,
-      collateralAsset: collateralZipAsset.name
+      collateralAsset: collateralZipAsset.name,
+      sha256: actualChecksum
     }, null, 2));
 
     console.log(`\n✓ Download complete!`);
-    console.log(`  Artifacts saved to: ${OUTPUT_DIR}`);
-    console.log(`  Version: ${version}`);
+    console.log(`  Artifacts saved to: ${outputDir}`);
+    console.log(`  Version: ${releaseVersion}`);
 
   } catch (error) {
-    if (fs.existsSync(TMP_ZIP_PATH)) {
+    if (fs.existsSync(tmpZipPath)) {
       try {
-        fs.unlinkSync(TMP_ZIP_PATH);
+        fs.unlinkSync(tmpZipPath);
       } catch {
         // Best-effort cleanup only
       }
     }
 
-    console.error(`\n✗ Error: ${error.message}`);
-    process.exit(1);
+    throw error;
   }
 }
 
-main();
+module.exports = { main };
+
+if (require.main === module) {
+  main().catch(error => {
+    console.error(`\n✗ Error: ${error.message}`);
+    process.exitCode = 1;
+  });
+}

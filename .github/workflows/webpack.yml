@@ -10,21 +10,23 @@ jobs:
 
     permissions:
       checks: write
+      contents: read
+
+    env:
+      OPENSCAD_WASM_TAG: v0.1.0
 
     strategy:
       matrix:
         node-version: [24.x]
 
     steps:
-    - uses: actions/checkout@v3
+    - uses: actions/checkout@v4
 
     - uses: actions/setup-node@v4
       with:
         node-version: '24.x'
         registry-url: 'https://registry.npmjs.org'
     - run: npm ci
-    - name: Build openscad-wasm from source
-      run: npm run build-openscad-from-source
     - run: npm run build --if-present
    
     - name: Archive dist folder

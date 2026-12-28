@@ -11,6 +11,12 @@ babylon_ros includes browser-based OpenSCAD support through:
 - **Enhanced Viewer** (`web/viewer-openscad.html`) - Full-featured OpenSCAD editor/viewer
 
 The latest OpenSCAD WASM build is automatically downloaded from the [openscad-wasm GitHub releases](https://github.com/Ranch-Hand-Robotics/openscad-wasm/releases) during project build.
+The release ZIP is verified against its published SHA256 checksum. Set
+`OPENSCAD_WASM_TAG` to select a specific release locally; CI is pinned to `v0.1.0`.
+Publish a new binary
+release using the `openscad-wasm` **Publish WASM binaries** workflow.
+The package publish workflow builds once through npm's `prepublishOnly` hook;
+it does not run a separate development build first.
 
 ## Installation
 
@@ -26,6 +32,10 @@ Or manually download the latest release:
 ```bash
 npm run download-openscad
 ```
+
+For local OpenSCAD source development only, use
+`npm run build-openscad-from-source` (or `npm run build-all-local`). CI never
+compiles OpenSCAD itself.
 
 The artifacts are stored in the `openscad-wasm-build/` directory:
 ```
