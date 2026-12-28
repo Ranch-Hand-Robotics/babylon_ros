@@ -29,11 +29,23 @@ jobs:
         registry-url: 'https://registry.npmjs.org'
     - run: npm ci
     - run: npm run build --if-present
+    - name: Verify packed package
+      run: npm run test-package
+    - name: Pack npm package without rebuilding
+      run: npm pack --ignore-scripts
    
     - name: Archive dist folder
       uses: actions/upload-artifact@v4
       with:
         name: dist
         path: dist/
+        if-no-files-found: error
+        retention-days: 14
+
+    - name: Archive npm package
+      uses: actions/upload-artifact@v4
+      with:
+        name: npm-package
+        path: '*.tgz'
         if-no-files-found: error
         retention-days: 14

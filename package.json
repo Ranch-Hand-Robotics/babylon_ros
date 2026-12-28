@@ -9,21 +9,26 @@
   "main": "dist/ros.js",
   "types": "types/src/ros.d.ts",
   "exports": {
-    ".": [
-      "./dist/ros.js"
-    ],
-    "./openscad": [
-      "./dist/openscad.js"
-    ],
-    "./openscadUtils": [
-      "./dist/openscadUtils.js"
-    ],
-    "./workers": [
-      "./dist/openscadWorker.js"
-    ]
+    ".": {
+      "types": "./types/src/ros.d.ts",
+      "default": "./dist/ros.js"
+    },
+    "./openscad": {
+      "types": "./types/src/openscad.d.ts",
+      "default": "./dist/openscad.js"
+    },
+    "./openscadUtils": {
+      "types": "./types/src/openscad.d.ts",
+      "default": "./dist/openscad.js"
+    },
+    "./workers": {
+      "types": "./types/src/workers/openscadWorker.d.ts",
+      "default": "./dist/workers/openscadWorker.js"
+    }
   },
   "files": [
-    "./dist"
+    "./dist",
+    "./types"
   ],
   "scripts": {
     "download-openscad": "node scripts/download-openscad-wasm.js",
@@ -32,11 +37,12 @@
     "build-all-local": "npm run build-openscad-from-source && npm run build",
     "prebuild": "npm run download-openscad",
     "test": "jest --ci --coverage --reporters=default --reporters=jest-junit",
+    "test-package": "jest --runInBand package.spec.js",
     "build": "webpack --mode development",
     "postbuild": "node -e \"const fs=require('fs');fs.mkdirSync('web/workers',{recursive:true});fs.copyFileSync('dist/workers/openscadWorker.js','web/workers/openscadWorker.js');console.log('Copied worker to web/workers/');\"",
     "watch": "webpack --mode development --watch",
     "pretest": "npm run build",
-    "prepublishOnly": "npm run download-openscad && webpack --mode=production",
+    "prepublishOnly": "npm run download-openscad && webpack --mode=production && npm run test-package",
     "serve": "npx http-server ./web -c-1 -o"
   },
   "keywords": [

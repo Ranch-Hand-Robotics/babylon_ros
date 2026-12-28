@@ -106,22 +106,25 @@ let _wasmFactoryCache: ((options: any) => Promise<any>) | null = null;
 
 /**
  * Locate the directory containing the openscad-wasm build files.
- * Works both in the published package (dist/openscad-wasm/) and in the local
- * development tree (openscad-wasm-build/build/).
+ * Supports the bundled runtime, legacy packages, and local source builds.
  */
 function getWasmDir(): string {
-  // When running from the built dist/openscad-node.js bundle
-  const distWasmDir = path.join(__dirname, 'openscad-wasm');
-  if (fs.existsSync(path.join(distWasmDir, 'openscad.wasm'))) {
-    return distWasmDir;
+  const candidates = [
+    path.join(__dirname, 'openscad-wasm-build', 'dist'),
+    path.join(__dirname, 'openscad-wasm'),
+    path.join(__dirname, '..', 'openscad-wasm-build', 'build'),
+  ];
+  for (const candidate of candidates) {
+    if (
+      fs.existsSync(path.join(candidate, 'openscad.wasm')) &&
+      fs.existsSync(path.join(candidate, 'openscad.wasm.js'))
+    ) {
+      return candidate;
+    }
   }
-  // When running from the development source tree (src/openscad-node.ts)
-  const devWasmDir = path.join(__dirname, '..', 'openscad-wasm-build', 'build');
-  if (fs.existsSync(path.join(devWasmDir, 'openscad.wasm'))) {
-    return devWasmDir;
-  }
-  // Fallback: assume dist layout
-  return distWasmDir;
+  throw new Error(
+    'Unable to locate OpenSCAD WASM runtime. Expected openscad-wasm-build artifacts under dist/openscad-wasm-build/dist or openscad-wasm-build/build.'
+  );
 }
 
 /**
