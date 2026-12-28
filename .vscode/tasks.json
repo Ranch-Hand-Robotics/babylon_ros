@@ -8,6 +8,31 @@
 			"problemMatcher": [],
 			"label": "npm: build",
 			"detail": "webpack --mode development"
+		},
+		{
+			"label": "serve viewer",
+			"type": "shell",
+			"command": "npx",
+			"args": ["--yes", "http-server", "./web", "-a", "localhost", "-p", "8080", "-c-1"],
+			"options": {
+				"cwd": "${workspaceFolder}"
+			},
+			"isBackground": true,
+			"problemMatcher": {
+				"owner": "viewer-server",
+				"pattern": {
+					"regexp": "^(.+):(\\d+):(\\d+): (.*)$",
+					"file": 1,
+					"line": 2,
+					"column": 3,
+					"message": 4
+				},
+				"background": {
+					"activeOnStart": true,
+					"beginsPattern": "Starting up http-server",
+					"endsPattern": "^\\s+http://localhost:8080\\s*$"
+				}
+			}
 		}
 	]
 }
