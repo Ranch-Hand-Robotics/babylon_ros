@@ -8,6 +8,7 @@ import * as GUI from 'babylonjs-gui';
 
 /** An independently rendered, clickable orientation cube in the lower-right corner. */
 export class ViewCubeGizmo {
+  private readonly cubeSize = 150 * 0.75;
   private scene: BABYLON.Scene;
   private camera: BABYLON.ArcRotateCamera;
   private guiTexture: GUI.AdvancedDynamicTexture;
@@ -23,13 +24,12 @@ export class ViewCubeGizmo {
   private pointerObserver: BABYLON.Observer<BABYLON.PointerInfoPre>;
   private disposeObserver: BABYLON.Observer<BABYLON.Scene>;
   private keyboardObserver: BABYLON.Observer<BABYLON.KeyboardInfo> | null = null;
-  private pressedFace: string | null = null;
-  private pressedPointer: number | null = null;
+  private press: { pointerId: number; face: string; position: BABYLON.Vector2; dragging: boolean } | null = null;
   private hoveredFace: string | null = null;
   private previousCursor: string | null = null;
-  private readonly cancelPointer = () => {
-    this.pressedPointer = null;
-    this.pressedFace = null;
+  private readonly cancelPointer = (event?: PointerEvent) => {
+    if (event && event.pointerId !== this.press?.pointerId) return;
+    this.press = null;
     this.setHoveredFace(null);
   };
   private disposed = false;
@@ -97,12 +97,12 @@ export class ViewCubeGizmo {
 
   private createContainer(): GUI.Rectangle {
     const container = new GUI.Rectangle("viewCubeContainer");
-    container.widthInPixels = 150;
+    container.widthInPixels = this.cubeSize;
     container.heightInPixels = 35;
     container.horizontalAlignment = GUI.Control.HORIZONTAL_ALIGNMENT_RIGHT;
     container.verticalAlignment = GUI.Control.VERTICAL_ALIGNMENT_BOTTOM;
-    container.leftInPixels = -20;
-    container.topInPixels = -20;
+    container.leftInPixels = -15;
+    container.topInPixels = -47;
     container.thickness = 0;
     container.background = "transparent";
 
@@ -126,9 +126,13 @@ export class ViewCubeGizmo {
       const material = new BABYLON.StandardMaterial(`viewCubeMaterial_${name}`, this.cubeScene);
       material.disableLighting = true;
       material.specularColor = BABYLON.Color3.Black();
-      material.emissiveColor = BABYLON.Color3.White();
+      material.emissiveColor = BABYLON.Color3.Black();
       if (this.scene.getEngine().getRenderingCanvas()) {
         const texture = new BABYLON.DynamicTexture(`viewCubeLabel_${name}`, 256, this.cubeScene, true);
+        if (this.cubeScene.useRightHandedSystem) {
+          texture.uScale = -1;
+          texture.uOffset = 1;
+        }
         const context = texture.getContext();
         context.fillStyle = this.FACE_COLORS[name];
         context.fillRect(0, 0, 256, 256);
@@ -147,31 +151,22 @@ export class ViewCubeGizmo {
   }
 
   private createHomeButton(): GUI.Button {
-    const homeButton = GUI.Button.CreateSimpleButton("viewCubeHome", "Home");
-    homeButton.widthInPixels = 70;
-    homeButton.heightInPixels = 35;
-    homeButton.cornerRadius = 6;
+    const homeButton = GUI.Button.CreateSimpleButton("viewCubeHome", "\u{1F3E0}");
+    homeButton.widthInPixels = 32;
+    homeButton.heightInPixels = 32;
+    homeButton.fontFamily = '"Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif';
+    homeButton.fontSizeInPixels = 20;
+    homeButton.accessibilityTag = { description: "Home" };
     homeButton.color = "white";
-    homeButton.background = "rgba(80, 80, 80, 0.9)";
-    homeButton.fontSize = "14px";
-    homeButton.fontWeight = "bold";
-    homeButton.horizontalAlignment = GUI.Control.HORIZONTAL_ALIGNMENT_CENTER;
+    homeButton.background = "transparent";
+    homeButton.hoverCursor = "pointer";
+    homeButton.horizontalAlignment = GUI.Control.HORIZONTAL_ALIGNMENT_RIGHT;
     homeButton.verticalAlignment = GUI.Control.VERTICAL_ALIGNMENT_BOTTOM;
     homeButton.topInPixels = 0;
-    homeButton.thickness = 2;
+    homeButton.thickness = 0;
 
     homeButton.onPointerUpObservable.add(() => {
       this.resetCamera();
-    });
-
-    homeButton.onPointerEnterObservable.add(() => {
-      homeButton.background = "rgba(120, 120, 120, 0.9)";
-      homeButton.thickness = 3;
-    });
-
-    homeButton.onPointerOutObservable.add(() => {
-      homeButton.background = "rgba(80, 80, 80, 0.9)";
-      homeButton.thickness = 2;
     });
 
     this.container.addControl(homeButton);
@@ -183,7 +178,8 @@ export class ViewCubeGizmo {
     const scale = engine.getHardwareScalingLevel();
     const width = engine.getRenderWidth() * scale;
     const height = engine.getRenderHeight() * scale;
-    const size = Math.max(1, Math.min(150, width - 40, height - 80));
+    const size = Math.max(1, Math.min(this.cubeSize, width - 40, height - 80));
+    this.container.widthInPixels = size;
     this.cubeCamera.viewport = new BABYLON.Viewport(
       Math.max(0, 1 - (size + 20) / width), Math.min(60 / height, 1 - size / height),
       size / width, size / height);
@@ -195,6 +191,11 @@ export class ViewCubeGizmo {
     // Highlight the face that is closest to the current view
     const currentAlpha = this.camera.alpha;
     const currentBeta = this.camera.beta;
+    // Quarter turns keep the polar labels upright without rotating the square edges out of alignment.
+    const quarterTurn = Math.PI / 2;
+    const polarRotation = (Math.round(currentAlpha / quarterTurn) + 1) * quarterTurn;
+    this.faces.get('Z+')!.rotation.z = polarRotation;
+    this.faces.get('Z-')!.rotation.z = -polarRotation;
 
     let closestFace = 'X+';
     let minDiff = Number.MAX_VALUE;
@@ -230,12 +231,27 @@ export class ViewCubeGizmo {
     const inside = x >= viewport.x && x <= viewport.x + viewport.width
       && y >= top && y <= top + viewport.height;
     const event = info.event as PointerEvent;
-    const captured = this.pressedPointer !== null && event.pointerId === this.pressedPointer;
-    if (!inside && !captured) {
+    const press = this.press;
+    const captured = press && event.pointerId === press.pointerId;
+    // Home overlaps the viewport's lower-right corner; let GUI handle it unless dragging.
+    if (!captured && (!inside || this.homeButton.contains(x, y))) {
       this.setHoveredFace(null);
       return;
     }
     info.skipOnPointerObservable = true;
+    if (captured && info.type === types.POINTERMOVE) {
+      const dx = info.localPosition.x - press.position.x;
+      const dy = info.localPosition.y - press.position.y;
+      if (!press.dragging && Math.hypot(dx, dy) < 4) return;
+      press.dragging = true;
+      press.position.copyFrom(info.localPosition);
+      const radiansPerPixel = Math.PI / (viewport.width * engine.getHardwareScalingLevel());
+      this.camera.alpha += dx * radiansPerPixel * (this.scene.useRightHandedSystem ? 1 : -1);
+      this.camera.beta = BABYLON.Scalar.Clamp(this.camera.beta - dy * radiansPerPixel,
+        this.camera.lowerBetaLimit ?? 0.01, this.camera.upperBetaLimit ?? Math.PI - 0.01);
+      this.setHoveredFace(null);
+      return;
+    }
     const pick = inside ? this.cubeScene.pick(info.localPosition.x, info.localPosition.y,
       mesh => this.faces.has(mesh.name.replace('viewCubeFace_', ''))
         && BABYLON.Vector3.Dot(mesh.position, this.cubeCamera.position) > 0,
@@ -243,14 +259,13 @@ export class ViewCubeGizmo {
     const face = pick?.hit ? pick.pickedMesh!.name.replace('viewCubeFace_', '') : null;
     this.setHoveredFace(face);
     const canvas = engine.getRenderingCanvas();
-    if (info.type === types.POINTERDOWN && event.button === 0 && this.pressedPointer === null) {
-      this.pressedPointer = event.pointerId;
-      this.pressedFace = face;
+    if (info.type === types.POINTERDOWN && event.button === 0 && !press && face) {
+      this.cancelAnimation();
+      this.press = { pointerId: event.pointerId, face, position: info.localPosition.clone(), dragging: false };
       canvas?.setPointerCapture(event.pointerId);
     } else if (info.type === types.POINTERUP && captured) {
-      if (face && face === this.pressedFace) this.rotateCameraToFace(face);
-      this.pressedPointer = null;
-      this.pressedFace = null;
+      if (!press.dragging && face === press.face) this.rotateCameraToFace(face);
+      this.press = null;
       if (canvas?.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
     }
   }
@@ -395,8 +410,8 @@ export class ViewCubeGizmo {
     this.scene.onDisposeObservable.remove(this.disposeObserver);
     this.keyboardObserver = null;
     const canvas = this.scene.getEngine().getRenderingCanvas();
-    if (this.pressedPointer !== null && canvas?.hasPointerCapture(this.pressedPointer)) {
-      canvas.releasePointerCapture(this.pressedPointer);
+    if (this.press && canvas?.hasPointerCapture(this.press.pointerId)) {
+      canvas.releasePointerCapture(this.press.pointerId);
     }
     this.cancelPointer();
     canvas?.removeEventListener('pointercancel', this.cancelPointer);

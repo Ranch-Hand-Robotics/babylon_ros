@@ -97,6 +97,75 @@ describe('View cube navigation', () => {
         jest.restoreAllMocks();
     });
 
+    test('face textures retain colored backgrounds and readable axis labels without additive white', () => {
+        gizmo.dispose();
+        const canvas = document.createElement('canvas');
+        const backgrounds: string[] = [];
+        const labels: string[] = [];
+        const context = {
+            fillStyle: '',
+            strokeStyle: '',
+            lineWidth: 0,
+            font: '',
+            fillRect: jest.fn(() => { backgrounds.push(context.fillStyle); }),
+            strokeRect: jest.fn(),
+            fillText: jest.fn((text: string) => { labels.push(text); }),
+            measureText: jest.fn(() => ({ width: 100 }))
+        };
+        jest.spyOn(engine, 'createCanvas').mockReturnValue({
+            width: 1,
+            height: 1,
+            getContext: () => context as unknown as BABYLON.ICanvasRenderingContext,
+            toDataURL: jest.fn()
+        });
+        jest.spyOn(engine, 'getRenderingCanvas').mockReturnValue(canvas);
+        gizmo = new ViewCubeGizmo(scene, camera, {
+            addControl: (control: GUI.Control) => root.addControl(control),
+            removeControl: (control: GUI.Control) => root.removeControl(control)
+        } as unknown as GUI.AdvancedDynamicTexture, reset);
+
+        expect(labels).toEqual(['X+', 'X-', 'Y+', 'Y-', 'Z+', 'Z-']);
+        expect(new Set(backgrounds).size).toBe(6);
+        expect(backgrounds.every(color => color !== 'white' && color !== '#ffffff')).toBe(true);
+        for (const mesh of cubeScene().meshes) {
+            const material = mesh.material as BABYLON.StandardMaterial;
+            expect(material.emissiveTexture).toBeInstanceOf(BABYLON.DynamicTexture);
+            expect(material.emissiveColor.equals(BABYLON.Color3.Black())).toBe(true);
+        }
+
+        for (const [alpha, beta, face] of [
+            [-5 * Math.PI / 4, Math.PI / 4, 'Z+'],
+            [-5 * Math.PI / 4, Math.PI / 4, 'X-'],
+            [-5 * Math.PI / 4, Math.PI / 4, 'Y-'],
+            [0, 0.01, 'Z+'],
+            [0, Math.PI - 0.01, 'Z-']
+        ] as const) {
+            camera.alpha = alpha;
+            camera.beta = beta;
+            scene.onBeforeRenderObservable.notifyObservers(scene);
+            const mesh = faceMesh(face);
+            const texture = (mesh.material as BABYLON.StandardMaterial).emissiveTexture as BABYLON.Texture;
+            const project = (x: number, y: number) => BABYLON.Vector3.Project(
+                new BABYLON.Vector3((x - texture.uOffset) / texture.uScale - 0.5, y - 0.5, 0),
+                mesh.computeWorldMatrix(true), cubeCamera().getTransformationMatrix(),
+                new BABYLON.Viewport(0, 0, 100, 100));
+            expect(project(1, 0.5).x).toBeGreaterThan(project(0, 0.5).x);
+            expect(project(0.5, 1).y).toBeLessThan(project(0.5, 0).y);
+        }
+    });
+
+    test('home is a compact icon with an accessible name and still resets the camera', () => {
+        const home = button('viewCubeHome');
+        expect(home.textBlock?.text).toBe('\u{1F3E0}');
+        expect(home.thickness).toBe(0);
+        expect(home.background).toBe('transparent');
+        expect(home.widthInPixels).toBeLessThanOrEqual(35);
+        expect(home.heightInPixels).toBeLessThanOrEqual(35);
+        expect(home.accessibilityTag?.description).toBe('Home');
+        click('viewCubeHome');
+        expect(reset).toHaveBeenCalledTimes(1);
+    });
+
     test.each([
         ['X+', '1', BABYLON.Axis.X, 1],
         ['X-', '2', BABYLON.Axis.X, -1],
@@ -219,13 +288,48 @@ describe('View cube navigation', () => {
         expect(faceMesh('X+').renderOutline).toBe(false);
     });
 
-    test('releasing outside the cube cancels a press without rotating the model', () => {
+    test('dragging orbits beyond the cube without snapping on release', () => {
         const point = facePoint('X+');
+        const { alpha, beta, radius } = camera;
+        const target = camera.target.clone();
+        key('2');
         pointer(BABYLON.PointerEventTypes.POINTERDOWN, point.x, point.y);
+        expect(frames.size).toBe(0);
+        pointer(BABYLON.PointerEventTypes.POINTERMOVE, point.x + 12, point.y + 8);
+        expect(camera.alpha).toBeGreaterThan(alpha);
+        expect(camera.beta).toBeLessThan(beta);
         expect(pointer(BABYLON.PointerEventTypes.POINTERMOVE, 10, 10).skipOnPointerObservable).toBe(true);
+        expect(camera.beta).toBeCloseTo(camera.upperBetaLimit!);
         expect(pointer(BABYLON.PointerEventTypes.POINTERUP, 10, 10).skipOnPointerObservable).toBe(true);
+        expect(camera.radius).toBe(radius);
+        expect(camera.target.equals(target)).toBe(true);
         expect(frames.size).toBe(0);
         expect(pointer(BABYLON.PointerEventTypes.POINTERMOVE, 10, 10).skipOnPointerObservable).toBe(false);
+    });
+
+    test('Home receives clicks in the overlapping corner without interrupting a cube drag', () => {
+        const point = facePoint('X+');
+        const viewport = cubeCamera().viewport.toGlobal(engine.getRenderWidth(), engine.getRenderHeight());
+        const x = viewport.x + viewport.width - 11;
+        const y = engine.getRenderHeight() - viewport.y - 4;
+        jest.spyOn(button('viewCubeHome'), 'contains').mockImplementation((px, py) => px === x && py === y);
+        const types = BABYLON.PointerEventTypes;
+        expect(pointer(types.POINTERDOWN, x, y).skipOnPointerObservable).toBe(false);
+        expect(pointer(types.POINTERUP, x, y).skipOnPointerObservable).toBe(false);
+        pointer(types.POINTERDOWN, point.x, point.y);
+        expect(pointer(types.POINTERMOVE, x, y).skipOnPointerObservable).toBe(true);
+        expect(pointer(types.POINTERUP, x, y).skipOnPointerObservable).toBe(true);
+        expect(reset).not.toHaveBeenCalled();
+    });
+
+    test('a short drag ending on the same face does not snap, but click jitter still does', () => {
+        for (const distance of [6, 2]) {
+            const point = facePoint('X+');
+            pointer(BABYLON.PointerEventTypes.POINTERDOWN, point.x, point.y);
+            pointer(BABYLON.PointerEventTypes.POINTERMOVE, point.x + distance, point.y);
+            pointer(BABYLON.PointerEventTypes.POINTERUP, point.x + distance, point.y);
+            expect(frames.size).toBe(distance === 6 ? 0 : 1);
+        }
     });
 
     test('cancelling a captured cube interaction restores the cursor', () => {
@@ -266,7 +370,7 @@ describe('View cube navigation', () => {
             finishAnimation();
             expect(Math.cos(camera.alpha)).toBeCloseTo(1);
             expect(camera.beta).toBeCloseTo(Math.PI / 2);
-            expect(cubeCamera().viewport.width * w * 0.5).toBeCloseTo(150);
+            expect(cubeCamera().viewport.width * w * 0.5).toBeCloseTo(112.5);
         }
     });
 
