@@ -42,7 +42,7 @@ export class ViewCubeGizmo {
     'X-': [Math.PI, Math.PI / 2],
     'Y+': [-Math.PI / 2, Math.PI / 2],
     'Y-': [Math.PI / 2, Math.PI / 2],
-    'Z+': [0, 0.01],
+    'Z+': [Math.PI / 2, 0.01], // ROS +X points right and +Y points up.
     'Z-': [0, Math.PI - 0.01]
   };
 

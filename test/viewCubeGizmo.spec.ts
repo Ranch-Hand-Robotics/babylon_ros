@@ -138,6 +138,7 @@ describe('View cube navigation', () => {
             [-5 * Math.PI / 4, Math.PI / 4, 'X-'],
             [-5 * Math.PI / 4, Math.PI / 4, 'Y-'],
             [0, 0.01, 'Z+'],
+            [Math.PI / 2, 0.01, 'Z+'],
             [0, Math.PI - 0.01, 'Z-']
         ] as const) {
             camera.alpha = alpha;
@@ -198,6 +199,14 @@ describe('View cube navigation', () => {
             finishAnimation();
             const direction = camera.position.subtract(camera.target).normalize();
             expect(BABYLON.Vector3.Dot(direction, expected)).toBeGreaterThan(0.9999);
+            if (face === 'Z+') {
+                const inView = (name: string, axis: BABYLON.Vector3) => {
+                    const world = scene.getMeshByName(name)!.computeWorldMatrix(true);
+                    return BABYLON.Vector3.TransformNormal(axis, world.multiply(camera.getViewMatrix())).normalize();
+                };
+                expect(inView('axisX', BABYLON.Axis.X).x).toBeGreaterThan(0.9999);
+                expect(inView('axisY', BABYLON.Axis.Y).y).toBeGreaterThan(0.9999);
+            }
             expect(camera.target.equals(target)).toBe(true);
             expect(camera.radius).toBe(radius);
             expect(camera.inertialAlphaOffset).toBe(0);
