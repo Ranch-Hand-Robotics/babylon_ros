@@ -9,6 +9,7 @@ import { IGeometry } from "./IGeometry";
 import { Material } from "./Material";
 import path from 'path';
 import { readFileSync } from 'fs';
+import { fileURLToPath } from 'url';
 
 export class Mesh implements IGeometry {
     public uri: string = "";
@@ -101,6 +102,7 @@ export class Mesh implements IGeometry {
     }
 
     private async retryLoadAsAsciiStl(scene: BABYLON.Scene): Promise<void> {
+        if (this.disposed || scene.isDisposed) return;
         try {
             const response = await fetch(this.uri);
             if (!response.ok) {
@@ -108,6 +110,7 @@ export class Mesh implements IGeometry {
             }
 
             const stlText = await response.text();
+            if (this.disposed || scene.isDisposed) return;
             const normalizedStl = this.normalizeAsciiStl(stlText);
 
             if (!this.looksLikeAsciiStl(normalizedStl)) {
@@ -127,6 +130,7 @@ export class Mesh implements IGeometry {
                 '.stl'
             );
         } catch (error) {
+            if (this.disposed || scene.isDisposed) return;
             if (this.onLoadError) {
                 this.loadFailed('Failed to load ASCII STL', error);
                 return;
@@ -153,6 +157,7 @@ export class Mesh implements IGeometry {
     }
 
     private loadFailed(message: string, exception?: unknown): void {
+        if (this.disposed) return;
         this.onLoadError?.(new Error(exception instanceof Error
             ? `${message}: ${exception.message}` : message));
     }
@@ -162,11 +167,15 @@ export class Mesh implements IGeometry {
     }
     
     private meshCallback(scene: BABYLON.Scene, meshes : BABYLON.AbstractMesh[], particleSystems : BABYLON.IParticleSystem[] | undefined, skeletons : BABYLON.Skeleton[] | undefined, animationGroups: BABYLON.AnimationGroup[], transformNodes: BABYLON.TransformNode[], geometries: BABYLON.Geometry[], lights: BABYLON.Light[], spriteManagers: BABYLON.ISpriteManager[]) {
-        if (this.disposed) {
+        if (this.disposed || scene.isDisposed || this.transform?.isDisposed()) {
             meshes.forEach(mesh => mesh.dispose());
+            particleSystems?.forEach(system => system.dispose());
             transformNodes.forEach(node => node.dispose());
             skeletons?.forEach(skeleton => skeleton.dispose());
             animationGroups.forEach(group => group.dispose());
+            geometries.forEach(geometry => geometry.dispose());
+            lights.forEach(light => light.dispose());
+            spriteManagers.forEach(manager => manager.dispose());
             return;
         }
         if (meshes.length === 0 && this.onLoadError) {
@@ -176,6 +185,7 @@ export class Mesh implements IGeometry {
         // Get a pointer to the mesh
         if (meshes.length > 0 && this.transform != undefined) {
             this.meshes = meshes;
+            this.skeletons = skeletons;
             if (this.transform != undefined) {
                 const rootTransform = this.transform;
                 const rootTransformNodes = transformNodes.filter(tn => !tn.parent);
@@ -268,15 +278,12 @@ export class Mesh implements IGeometry {
 
 
     public create(scene: BABYLON.Scene, mat : Material | undefined) : void {
+        if (this.disposed || scene.isDisposed) return;
         this.material = mat ?? this.material;
 
         if (this.uri.startsWith("file://"))
         {
-            // Handle relative paths
-            var filePath = this.uri.substring(7); 
-            if (!filePath.startsWith("/")) {
-                filePath = path.join(__dirname, filePath);
-            }
+            const filePath = fileURLToPath(this.uri);
             this.ext = filePath.substring(filePath.lastIndexOf('.'));
             if (this.forcedExtension) {
                 this.ext = this.forcedExtension;

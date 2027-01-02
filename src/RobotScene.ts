@@ -30,7 +30,7 @@ export class RobotScene {
   public ground : BABYLON.GroundMesh | undefined = undefined;
   public camera : BABYLON.ArcRotateCamera | undefined = undefined;
   private mirrorTexture : BABYLON.MirrorTexture | undefined = undefined;
-  private mirrorLayerEnabled: boolean = true;
+  private mirrorLayerEnabled: boolean = false;
   private groundPlaneEnabled: boolean = true;
   private statusLabel = new GUI.TextBlock();
   public readyToRender : Boolean = false;
@@ -51,6 +51,7 @@ export class RobotScene {
   private hasBeenFramed: boolean = false;
   private pendingMeshLoads: number = 0;
   private meshLoadPromises: Promise<void>[] = [];
+  private meshLoadResolvers = new Set<() => void>();
   private savedFramingTarget: BABYLON.Vector3 = new BABYLON.Vector3(0, 0, 0);
   private savedFramingRadius: number = 1;
   private savedFramingAlpha: number = -Math.PI / 3;
@@ -852,17 +853,6 @@ export class RobotScene {
     });
     this.menuPanel.addControl(gridUnits1mButton);
 
-    // Add enhanced visuals toggle
-    const enhancedVisualsButton = this.createMenuButton("enhancedVisuals", "Enhanced Mode", () => {
-      this.toggleEnhancedVisuals();
-    });
-    this.menuPanel.addControl(enhancedVisualsButton);
-
-    // Add mirror refresh button for debugging
-    const refreshMirrorButton = this.createMenuButton("refreshMirror", "Refresh Mirror", () => {
-      this.refreshMirror();
-    });
-    this.menuPanel.addControl(refreshMirrorButton);
   }
 
   toggleMenu() {
@@ -1131,12 +1121,6 @@ export class RobotScene {
       mirrorGround.isVisible = shouldShowMirror;
     }
     
-    // Toggle background sphere
-    const backgroundSphere = this.scene.getMeshByName("backgroundSphere");
-    if (backgroundSphere) {
-      backgroundSphere.setEnabled(this.enhancedVisualsEnabled);
-    }
-    
     // Adjust ground material opacity based on enhanced mode
     if (this.ground && this.ground.material instanceof Materials.GridMaterial) {
       this.ground.material.opacity = this.enhancedVisualsEnabled ? 0.6 : 0.8;
@@ -1312,19 +1296,35 @@ export class RobotScene {
     this.onProgressCallback(this.loadedMeshes, this.totalMeshes, averageProgress);
   }
   
-  public async applyURDF(urdfText: string, vscode: any | undefined = undefined) {
+  public clearRobot(): void {
+    this.currentLoadSessionId++;
+    this.currentURDF = undefined;
     this.clearAxisGizmos();
     this.clearRotationGizmos();
     this.clearJointExerciseGizmos();
     this.clearGridUnits();
     this.clearStatus();
+    this.selectedVisual = undefined;
+    this.hoveredJoint = undefined;
 
     if (this.currentRobot) {
       var tempR = this.currentRobot;
       this.currentRobot = undefined;
       tempR.dispose();
     }
+    this.meshLoadResolvers.forEach(resolve => resolve());
+    this.meshLoadResolvers.clear();
+    this.meshLoadPromises = [];
+    this.pendingMeshLoads = 0;
+    this.totalMeshes = 0;
+    this.loadedMeshes = 0;
+    this.meshLoadProgress.clear();
+  }
 
+  public async applyURDF(urdfText: string, vscode: any | undefined = undefined) {
+    this.clearRobot();
+    const sessionId = this.currentLoadSessionId;
+    const scene = this.scene;
     if (vscode !== undefined) {
       vscode.postMessage({
         command: "trace",
@@ -1334,12 +1334,8 @@ export class RobotScene {
   
 
     try {
-      if (this.scene) {
+      if (scene && !scene.isDisposed) {
         this.currentURDF = urdfText;
-        
-        // Increment session ID to invalidate callbacks from previous loads
-        this.currentLoadSessionId++;
-        const sessionId = this.currentLoadSessionId;
         
         // If the robot was already visible, save the user's camera position to restore after reload
         if (this.hasBeenFramed && this.camera) {
@@ -1362,7 +1358,19 @@ export class RobotScene {
         this.loadedMeshes = 0;
         this.meshLoadProgress.clear();
         
-        this.currentRobot = await urdf.deserializeUrdfToRobot(urdfText);
+        const robot = await urdf.deserializeUrdfToRobot(urdfText);
+        if (sessionId !== this.currentLoadSessionId || scene !== this.scene || scene.isDisposed) {
+          robot.dispose();
+          return;
+        }
+        this.currentRobot = robot;
+        const isCurrentLoad = () =>
+          sessionId === this.currentLoadSessionId && this.currentRobot === robot && this.scene === scene && !scene.isDisposed;
+        const frameCurrentRobot = () => {
+          if (!isCurrentLoad()) return;
+          this.frameModel();
+          this.updateMirrorReflections();
+        };
         
         // First pass: Count total meshes to enable accurate progress reporting
         this.currentRobot.links.forEach((link) => {
@@ -1393,7 +1401,7 @@ export class RobotScene {
               // Set up progress callback for individual mesh
               meshGeometry.setLoadProgressCallback((event: BABYLON.ISceneLoaderProgressEvent) => {
                 // Ignore callbacks from previous load sessions
-                if (sessionId !== this.currentLoadSessionId) {
+                if (!isCurrentLoad()) {
                   return;
                 }
                 
@@ -1408,9 +1416,14 @@ export class RobotScene {
               });
               
               const meshLoadPromise = new Promise<void>((resolve) => {
-                meshGeometry.setLoadCompleteCallback(() => {
+                this.meshLoadResolvers.add(resolve);
+                let settled = false;
+                const finishLoad = (error?: Error) => {
+                  if (settled) return;
+                  settled = true;
+                  this.meshLoadResolvers.delete(resolve);
                   // Ignore callbacks from previous load sessions
-                  if (sessionId !== this.currentLoadSessionId) {
+                  if (!isCurrentLoad()) {
                     resolve();
                     return;
                   }
@@ -1418,6 +1431,11 @@ export class RobotScene {
                   this.pendingMeshLoads--;
                   this.loadedMeshes++;
                   this.meshLoadProgress.set(meshId, 100);
+                  if (error) {
+                    const text = `Failed to load mesh ${meshGeometry.uri}: ${error.message}`;
+                    if (vscode) vscode.postMessage({ command: "error", text });
+                    else console.error(text);
+                  }
                   
                   // Update progress when a mesh completes
                   this.updateOverallProgress();
@@ -1425,37 +1443,34 @@ export class RobotScene {
                   resolve();
                   
                   // If all meshes are loaded and this is the first time, frame the model
-                  if (this.pendingMeshLoads === 0 && !this.hasBeenFramed) {
+                  if (this.totalMeshes === 0 && !this.hasBeenFramed) {
                     // Use a small delay to ensure all transforms are updated
-                    setTimeout(() => {
-                      this.frameModel();
-                      // Update mirror reflections after all meshes are loaded and framed
-                      this.updateMirrorReflections();
-                    }, 100);
+                    setTimeout(frameCurrentRobot, 100);
                   }
-                });
+                };
+                meshGeometry.setLoadCompleteCallback(() => finishLoad());
+                meshGeometry.setLoadErrorCallback(finishLoad);
               });
               this.meshLoadPromises.push(meshLoadPromise);
             }
           });
         });
         
-        this.currentRobot.create(this.scene);
+        robot.create(scene);
         
         // Update mirror reflections with robot meshes (with delay to ensure meshes are ready)
         setTimeout(() => {
-          this.updateMirrorReflections();
+          if (isCurrentLoad()) this.updateMirrorReflections();
         }, 50);
         
         // If there are no meshes to load, frame immediately (for primitive geometries only)
         if (this.pendingMeshLoads === 0 && !this.hasBeenFramed) {
-          setTimeout(() => {
-            this.frameModel();
-            this.updateMirrorReflections(); // Update again after framing
-          }, 100);
+          setTimeout(frameCurrentRobot, 100);
         }
       }
     } catch (err: any) {
+      if (sessionId !== this.currentLoadSessionId || scene?.isDisposed) return;
+      this.clearRobot();
 
       if (vscode === undefined) {
         console.error(`Error loading urdf: ${err.message}`);
@@ -1739,40 +1754,6 @@ export class RobotScene {
   }
 
   /**
-   * Creates enhanced background with gradient and atmosphere
-   */
-  private createEnhancedBackground(): void {
-    if (!this.scene) return;
-
-    // Create gradient background
-    const backgroundSphere = BABYLON.MeshBuilder.CreateSphere("backgroundSphere", {diameter: 500}, this.scene);
-    const backgroundMaterial = new BABYLON.StandardMaterial("backgroundMaterial", this.scene);
-    
-    // Create dynamic gradient texture
-    const gradientTexture = new BABYLON.DynamicTexture("gradientTexture", {width: 512, height: 512}, this.scene);
-    const gradientContext = gradientTexture.getContext();
-    
-    // Create vertical gradient from dark at bottom to lighter at top
-    const backgroundGradient = gradientContext.createLinearGradient(0, 0, 0, 512);
-    backgroundGradient.addColorStop(0, "#0a0a0a"); // Very dark at top
-    backgroundGradient.addColorStop(0.3, "#1a1a1a"); // Dark
-    backgroundGradient.addColorStop(0.7, "#2a2a2a"); // Medium dark
-    backgroundGradient.addColorStop(1, "#3a3a3a"); // Lighter at bottom
-    
-    gradientContext.fillStyle = backgroundGradient;
-    gradientContext.fillRect(0, 0, 512, 512);
-    gradientTexture.update();
-    
-    backgroundMaterial.diffuseTexture = gradientTexture;
-    backgroundMaterial.disableLighting = true;
-    backgroundMaterial.backFaceCulling = false;
-    
-    backgroundSphere.material = backgroundMaterial;
-    backgroundSphere.isPickable = false;
-    backgroundSphere.infiniteDistance = true;
-  }
-
-  /**
    * Updates the mirror reflections to include current robot meshes
    */
   private updateMirrorReflections(): void {
@@ -1804,7 +1785,6 @@ export class RobotScene {
       mesh.name !== "ground" && 
       mesh.name !== "mirrorGround" &&
       mesh.name !== "edgeFade" &&
-      mesh.name !== "backgroundSphere" &&
       // Exclude world axis meshes - they should not be mirrored as they are reference coordinates
       mesh.name !== "axisX" &&
       mesh.name !== "axisY" &&
@@ -1867,6 +1847,7 @@ export class RobotScene {
     this.engine = e;
 
     this.scene = new BABYLON.Scene(e);
+    this.scene.clearColor = new BABYLON.Color4(0, 0, 0, 1);
     if (BABYLON.SceneLoader) {
       //Add this loader into the register plugin
       BABYLON.SceneLoader.RegisterPlugin(new ColladaFileLoader.DAEFileLoader());
@@ -1896,8 +1877,6 @@ export class RobotScene {
       pointersInput.panningSensibility = 2000;
     }
     
-    // Enhanced scene background with gradient
-    this.createEnhancedBackground();
   }
 }
 
